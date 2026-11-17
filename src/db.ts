@@ -2,7 +2,8 @@ import Database from 'better-sqlite3';
 
 export type Db = Database.Database;
 
-const MIGRATIONS: string[] = [
+/** Schema changes, applied in order; exported for the migration tests. */
+export const MIGRATIONS: string[] = [
   `
   CREATE TABLE users (
     id INTEGER PRIMARY KEY,
@@ -78,13 +79,70 @@ const MIGRATIONS: string[] = [
   `,
   // 2: compatible tools stated by the publisher, kept across refreshes (null: inferred from the package).
   `ALTER TABLE packages ADD COLUMN declared_tools TEXT`,
+  // 3: GitHub accounts, packages added by their maintainers, moderation and reports.
+  // The packages table is rebuilt to widen the CHECK constraint of its status (SQLite cannot alter it).
+  `
+  ALTER TABLE users ADD COLUMN github_id INTEGER;
+  ALTER TABLE users ADD COLUMN github_login TEXT;
+  ALTER TABLE users ADD COLUMN display_name TEXT;
+  ALTER TABLE users ADD COLUMN avatar_url TEXT;
+  CREATE UNIQUE INDEX idx_users_github ON users(github_id) WHERE github_id IS NOT NULL;
+
+  CREATE TABLE packages_v3 (
+    id INTEGER PRIMARY KEY,
+    catalog_id INTEGER NOT NULL REFERENCES catalogs(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    source TEXT NOT NULL,
+    description TEXT,
+    custom_description TEXT,
+    license TEXT,
+    tools TEXT NOT NULL DEFAULT '[]',
+    declared_tools TEXT,
+    tags TEXT NOT NULL DEFAULT '[]',
+    native_plugin INTEGER NOT NULL DEFAULT 0,
+    latest_version TEXT,
+    latest_ref TEXT,
+    status TEXT NOT NULL DEFAULT 'published' CHECK (status IN ('published','pending','blocked','removed')),
+    status_reason TEXT,
+    owner_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    featured INTEGER NOT NULL DEFAULT 0,
+    refreshed_at TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    UNIQUE (catalog_id, name)
+  );
+  INSERT INTO packages_v3 (id, catalog_id, name, source, description, license, tools, declared_tools, tags,
+    native_plugin, latest_version, latest_ref, status, created_at, updated_at, refreshed_at)
+    SELECT id, catalog_id, name, source, description, license, tools, declared_tools, tags,
+    native_plugin, latest_version, latest_ref, status, created_at, updated_at, updated_at FROM packages;
+  DROP TABLE packages;
+  ALTER TABLE packages_v3 RENAME TO packages;
+  CREATE INDEX idx_packages_catalog ON packages(catalog_id);
+  CREATE INDEX idx_packages_owner ON packages(owner_user_id);
+
+  ALTER TABLE package_versions ADD COLUMN readme TEXT;
+
+  CREATE TABLE reports (
+    id INTEGER PRIMARY KEY,
+    package_id INTEGER NOT NULL REFERENCES packages(id) ON DELETE CASCADE,
+    user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    reason TEXT NOT NULL,
+    details TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open','dismissed','actioned')),
+    created_at TEXT NOT NULL,
+    closed_at TEXT
+  );
+  CREATE INDEX idx_reports_status ON reports(status);
+  `,
 ];
 
 /** Opens the database (file or `:memory:`) and applies the missing migrations. */
 export function openDb(file: string): Db {
   const db = new Database(file);
   db.pragma('journal_mode = WAL');
-  db.pragma('foreign_keys = ON');
+  // Off while migrating: a table rebuild drops and renames a table that others reference
+  // (procedure recommended by SQLite). The references are checked before switching it back on.
+  db.pragma('foreign_keys = OFF');
   db.exec(
     'CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)',
   );
@@ -100,6 +158,9 @@ export function openDb(file: string): Db {
       );
     })();
   }
+  const broken = db.pragma('foreign_key_check') as unknown[];
+  if (broken.length > 0) throw new Error(`database references are inconsistent: ${JSON.stringify(broken)}`);
+  db.pragma('foreign_keys = ON');
   return db;
 }
 
@@ -122,13 +183,39 @@ export interface PackageRow {
   tools: string;
   /** Tools stated by the publisher (JSON array), or null when they are inferred from the package. */
   declared_tools: string | null;
+  /** Description written by the maintainer, shown instead of the one of the manifest. */
+  custom_description: string | null;
   tags: string;
   native_plugin: number;
   latest_version: string | null;
   latest_ref: string | null;
-  status: 'published' | 'pending';
+  status: PackageStatus;
+  /** Why the package was removed by a moderator, or blocked by the scan. */
+  status_reason: string | null;
+  /** Account that added the package (null for packages added before accounts existed, or deleted accounts). */
+  owner_user_id: number | null;
+  featured: number;
+  refreshed_at: string | null;
   created_at: string;
   updated_at: string;
+}
+
+/**
+ * `published`: visible to everyone who can read the catalog. `pending`: waiting for a validation
+ * (premium publication workflow). `blocked`: no version passes the security scan. `removed`: taken
+ * down by a moderator. Only the latter three are hidden from readers.
+ */
+export type PackageStatus = 'published' | 'pending' | 'blocked' | 'removed';
+
+export interface ReportRow {
+  id: number;
+  package_id: number;
+  user_id: number | null;
+  reason: string;
+  details: string;
+  status: 'open' | 'dismissed' | 'actioned';
+  created_at: string;
+  closed_at: string | null;
 }
 
 export interface VersionRow {
@@ -142,6 +229,7 @@ export interface VersionRow {
   scan_blocked: number;
   findings: string;
   indexed_at: string;
+  readme: string | null;
 }
 
 export interface FileRow {
@@ -155,8 +243,14 @@ export interface FileRow {
 
 export interface UserRow {
   id: number;
+  /** For a GitHub account, its GitHub no-reply address: Agenteca never asks for a real address. */
   email: string;
+  /** `!github` for an account that signs in with GitHub only. */
   password_hash: string;
   role: 'admin' | 'editor' | 'reader';
   created_at: string;
+  github_id: number | null;
+  github_login: string | null;
+  display_name: string | null;
+  avatar_url: string | null;
 }

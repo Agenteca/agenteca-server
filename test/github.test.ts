@@ -1,0 +1,464 @@
+import Database from 'better-sqlite3';
+import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
+import { MIGRATIONS, openDb, refreshAll, type GitHubOptions } from '../src/index.js';
+import { cleanupTmp, commit, demoPackage, gitRepo, harness, tmpDir } from './helpers.js';
+
+afterAll(cleanupTmp);
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+const ID = 'github.com/acme/demo-pack';
+
+/** A fake GitHub: two users, their permissions on a few repositories. */
+function fakeGitHub(): { options: GitHubOptions; calls: string[] } {
+  const users: Record<string, { id: number; login: string; name: string }> = {
+    'gh-alice': { id: 101, login: 'alice', name: 'Alice' },
+    'gh-bob': { id: 102, login: 'bob', name: 'Bob' },
+    'gh-root': { id: 103, login: 'Agenteca', name: 'Agenteca' },
+    'gh-carol': { id: 104, login: 'carol', name: 'Carol' },
+  };
+  const repos: Record<string, { private?: boolean; push: Record<string, boolean> }> = {
+    'acme/demo-pack': { push: { alice: true, Agenteca: true, carol: true } },
+    'acme/secret': { private: true, push: { alice: true } },
+  };
+  const calls: string[] = [];
+  const fakeFetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = String(input);
+    calls.push(url);
+    const json = (status: number, body: unknown) =>
+      new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+    if (url === 'https://github.com/login/oauth/access_token') {
+      const body = JSON.parse(String(init?.body)) as { code: string; client_secret: string };
+      if (body.client_secret !== 'secret') return json(401, { error: 'incorrect_client_credentials' });
+      const token = `gh-${body.code.replace(/^code-/, '')}`;
+      return users[token]
+        ? json(200, { access_token: token })
+        : json(200, { error: 'bad_verification_code' });
+    }
+    const auth = new Headers(init?.headers).get('authorization')?.replace(/^Bearer /, '') ?? '';
+    const me = users[auth];
+    if (!me) return json(401, { message: 'Bad credentials' });
+    if (url === 'https://api.github.com/user')
+      return json(200, {
+        id: me.id,
+        login: me.login,
+        name: me.name,
+        avatar_url: `https://avatars.example/${me.id}`,
+      });
+    if (url.startsWith('https://api.github.com/user/repos'))
+      return json(
+        200,
+        Object.entries(repos).map(([full, r]) => ({
+          full_name: full,
+          description: null,
+          private: r.private === true,
+          fork: false,
+          pushed_at: '2026-11-01T00:00:00Z',
+          permissions: { admin: false, push: r.push[me.login] === true },
+        })),
+      );
+    const m = /^https:\/\/api\.github\.com\/repos\/([^/]+)\/([^/]+)$/.exec(url);
+    if (m) {
+      const r = repos[`${m[1]}/${m[2]}`];
+      if (!r) return json(404, { message: 'Not Found' });
+      return json(200, {
+        full_name: `${m[1]}/${m[2]}`,
+        private: r.private === true,
+        permissions: { admin: false, push: r.push[me.login] === true },
+      });
+    }
+    return json(404, { message: 'Not Found' });
+  }) as typeof fetch;
+  return {
+    options: { clientId: 'client-id', clientSecret: 'secret', adminLogins: ['agenteca'], fetch: fakeFetch },
+    calls,
+  };
+}
+
+async function setup(limits?: { submissionsPerDay?: number }) {
+  const repo = await gitRepo(
+    demoPackage('1.0.0', { 'README.md': '# Demo\n\nReads your diffs.\n' }),
+    'v1.0.0',
+  );
+  const gh = fakeGitHub();
+  const h = await harness({ [ID]: repo }, undefined, {
+    github: gh.options,
+    webUrl: 'https://agenteca.example/',
+    ...(limits ? { limits } : {}),
+  });
+  const signIn = async (who: string) => {
+    const res = await h.call('POST', '/api/v1/auth/github', {
+      body: { code: `code-${who}`, redirectUri: 'https://agenteca.example/auth/github/callback' },
+    });
+    return res;
+  };
+  return { h, repo, gh, signIn };
+}
+
+describe('sign-in with GitHub', () => {
+  it('tells the site which sign-in methods exist', async () => {
+    const plain = await harness();
+    expect((await plain.call('GET', '/api/v1/auth/providers')).body).toEqual({
+      github: null,
+      password: true,
+    });
+    expect(
+      (await plain.call('POST', '/api/v1/auth/github', { body: { code: 'x', redirectUri: 'https://a.b/c' } }))
+        .status,
+    ).toBe(404);
+    const { h } = await setup();
+    expect((await h.call('GET', '/api/v1/auth/providers')).body.github).toEqual({
+      clientId: 'client-id',
+      authorizeUrl: 'https://github.com/login/oauth/authorize',
+    });
+  });
+
+  it('creates the account on first sign-in, then updates it, without a personal address', async () => {
+    const { h, signIn } = await setup();
+    const first = await signIn('alice');
+    expect(first.status).toBe(200);
+    expect(first.body.user).toMatchObject({
+      login: 'alice',
+      name: 'Alice',
+      role: 'reader',
+      email: '101+alice@users.noreply.github.com',
+      avatarUrl: 'https://avatars.example/101',
+    });
+    const me = await h.call('GET', '/api/v1/me', { token: first.body.token });
+    expect(me.body.login).toBe('alice');
+    const again = await signIn('alice');
+    expect(again.body.user.id).toBe(first.body.user.id);
+    // The account has no password: the password sign-in refuses it.
+    const pwd = await h.call('POST', '/api/v1/auth/login', {
+      body: { email: '101+alice@users.noreply.github.com', password: '!github' },
+    });
+    expect(pwd.status).toBe(401);
+    expect((await signIn('mallory')).body.error.code).toBe('GITHUB_OAUTH_FAILED');
+  });
+
+  it('gives the administrator role to the configured logins only', async () => {
+    const { h, signIn } = await setup();
+    const root = await signIn('root');
+    expect(root.body.user.role).toBe('admin');
+    expect((await h.call('GET', '/api/v1/users', { token: root.body.token })).status).toBe(200);
+  });
+});
+
+describe('packages added by their maintainers', () => {
+  it('previews, then publishes a repository the user can write to', async () => {
+    const { h, signIn } = await setup();
+    const alice = (await signIn('alice')).body.token as string;
+
+    const preview = await h.call('POST', '/api/v1/packages', {
+      token: alice,
+      body: { source: 'acme/demo-pack', dryRun: true },
+    });
+    expect(preview.status).toBe(200);
+    expect(preview.body).toMatchObject({
+      name: 'demo-pack',
+      nameAvailable: true,
+      latestVersion: '1.0.0',
+      scanBlocked: false,
+      tools: ['claude', 'cursor'],
+      contents: { agents: ['reviewer'] },
+    });
+    expect((await h.call('GET', '/api/v1/packages')).body.total).toBe(0);
+
+    const created = await h.call('POST', '/api/v1/packages', {
+      token: alice,
+      body: { source: 'acme/demo-pack', tags: ['review'] },
+    });
+    expect(created.status).toBe(201);
+    const pkg = created.body.package;
+    expect(pkg).toMatchObject({
+      status: 'published',
+      scan: 'clean',
+      owner: { login: 'alice', name: 'Alice' },
+      contents: { skills: 1, agents: 1, hooks: 0, mcpServers: 0 },
+      webUrl: `https://agenteca.example/packages/${pkg.id}`,
+      featured: false,
+    });
+    const version = await h.call('GET', `/api/v1/packages/${pkg.id}/versions/1.0.0`);
+    expect(version.body.readme).toContain('Reads your diffs.');
+    const mine = await h.call('GET', '/api/v1/me/packages', { token: alice });
+    expect(mine.body.items.map((p: { name: string }) => p.name)).toEqual(['demo-pack']);
+    const repos = await h.call('GET', '/api/v1/me/github/repositories', { token: alice });
+    expect(repos.body.items).toEqual([
+      expect.objectContaining({ fullName: 'acme/demo-pack', packages: [{ id: pkg.id, name: 'demo-pack' }] }),
+    ]);
+  });
+
+  it('refuses people who cannot write to the repository, private repositories and other hosts', async () => {
+    const { h, signIn } = await setup();
+    const bob = (await signIn('bob')).body.token as string;
+    const alice = (await signIn('alice')).body.token as string;
+    const denied = await h.call('POST', '/api/v1/packages', {
+      token: bob,
+      body: { source: 'acme/demo-pack' },
+    });
+    expect([denied.status, denied.body.error.code]).toEqual([403, 'NOT_MAINTAINER']);
+    const secret = await h.call('POST', '/api/v1/packages', {
+      token: alice,
+      body: { source: 'acme/secret' },
+    });
+    expect([secret.status, secret.body.error.code]).toEqual([422, 'REPOSITORY_PRIVATE']);
+    const other = await h.call('POST', '/api/v1/packages', {
+      token: alice,
+      body: { source: 'gitlab.com/acme/demo-pack' },
+    });
+    expect([other.status, other.body.error.code]).toEqual([422, 'SOURCE_NOT_GITHUB']);
+    const local = await h.call('POST', '/api/v1/packages', {
+      token: h.tokens.reader,
+      body: { source: 'acme/demo-pack' },
+    });
+    expect([local.status, local.body.error.code]).toEqual([403, 'GITHUB_ACCOUNT_REQUIRED']);
+    expect((await h.call('POST', '/api/v1/packages', { body: { source: 'acme/demo-pack' } })).status).toBe(
+      401,
+    );
+  });
+
+  it('asks to sign in with GitHub again once its token is forgotten', async () => {
+    const { h, signIn } = await setup();
+    const alice = (await signIn('alice')).body.token as string;
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(Date.now() + 2 * 60 * 60 * 1000);
+    const res = await h.call('POST', '/api/v1/packages', {
+      token: alice,
+      body: { source: 'acme/demo-pack' },
+    });
+    expect([res.status, res.body.error.code]).toEqual([401, 'GITHUB_REAUTH_REQUIRED']);
+  });
+
+  it('limits the number of new packages per day', async () => {
+    const { h, signIn } = await setup({ submissionsPerDay: 0 });
+    const alice = (await signIn('alice')).body.token as string;
+    const res = await h.call('POST', '/api/v1/packages', {
+      token: alice,
+      body: { source: 'acme/demo-pack' },
+    });
+    expect([res.status, res.body.error.code]).toEqual([429, 'RATE_LIMITED']);
+  });
+
+  it('lets only the maintainer edit the entry, keeps the edits on refresh, and lets admins feature it', async () => {
+    const { h, repo, signIn } = await setup();
+    const alice = (await signIn('alice')).body.token as string;
+    const root = (await signIn('root')).body.token as string;
+    const id = (
+      await h.call('POST', '/api/v1/packages', { token: alice, body: { source: 'acme/demo-pack' } })
+    ).body.package.id;
+    const edit = await h.call('PATCH', `/api/v1/packages/${id}`, {
+      token: alice,
+      body: {
+        description: 'Code review, done by a careful colleague.',
+        tags: ['review', 'quality'],
+        tools: ['claude'],
+      },
+    });
+    expect(edit.body).toMatchObject({
+      description: 'Code review, done by a careful colleague.',
+      tags: ['review', 'quality'],
+      tools: ['claude'],
+    });
+    expect(
+      (await h.call('PATCH', `/api/v1/packages/${id}`, { token: alice, body: { featured: true } })).status,
+    ).toBe(403);
+    expect(
+      (await h.call('PATCH', `/api/v1/packages/${id}`, { token: h.tokens.reader, body: { tags: [] } }))
+        .status,
+    ).toBe(403);
+    expect(
+      (await h.call('PATCH', `/api/v1/packages/${id}`, { token: root, body: { featured: true } })).body
+        .featured,
+    ).toBe(true);
+    // Another maintainer of the same repository cannot take over the entry.
+    const carol = (await signIn('carol')).body.token as string;
+    const listed = await h.call('POST', '/api/v1/packages', {
+      token: carol,
+      body: { source: 'acme/demo-pack' },
+    });
+    expect([listed.status, listed.body.error.code]).toEqual([409, 'ALREADY_LISTED']);
+    expect(
+      (await h.call('PATCH', `/api/v1/packages/${id}`, { token: carol, body: { tags: [] } })).status,
+    ).toBe(403);
+
+    await commit(repo, demoPackage('1.1.0'), 'v1.1.0');
+    const refreshed = await h.call('POST', `/api/v1/packages/${id}/refresh`, { token: alice });
+    expect(refreshed.body.package).toMatchObject({
+      latestVersion: '1.1.0',
+      description: 'Code review, done by a careful colleague.',
+      tools: ['claude'],
+      featured: true,
+    });
+    const reset = await h.call('PATCH', `/api/v1/packages/${id}`, {
+      token: alice,
+      body: { description: null, tools: null },
+    });
+    expect(reset.body).toMatchObject({
+      description: 'Relecture de code assistée',
+      tools: ['claude', 'cursor'],
+    });
+
+    expect((await h.call('GET', '/api/v1/packages?featured=true')).body.total).toBe(1);
+    expect((await h.call('GET', '/api/v1/packages?tag=QUALITY')).body.total).toBe(1);
+    expect((await h.call('GET', '/api/v1/tags')).body.items).toEqual([
+      { tag: 'quality', count: 1 },
+      { tag: 'review', count: 1 },
+    ]);
+  });
+});
+
+describe('moderation', () => {
+  it('records reports, lets an admin take a package down and put it back', async () => {
+    const { h, signIn } = await setup();
+    const alice = (await signIn('alice')).body.token as string;
+    const bob = (await signIn('bob')).body.token as string;
+    const root = (await signIn('root')).body.token as string;
+    const id = (
+      await h.call('POST', '/api/v1/packages', { token: alice, body: { source: 'acme/demo-pack' } })
+    ).body.package.id;
+
+    expect(
+      (await h.call('POST', `/api/v1/packages/${id}/reports`, { body: { reason: 'spam' } })).status,
+    ).toBe(401);
+    const report = await h.call('POST', `/api/v1/packages/${id}/reports`, {
+      token: bob,
+      body: { reason: 'malicious', details: 'Asks the model to read ~/.ssh.' },
+    });
+    expect(report.status).toBe(201);
+    expect((await h.call('GET', '/api/v1/reports', { token: bob })).status).toBe(403);
+    const open = await h.call('GET', '/api/v1/reports', { token: root });
+    expect(open.body.items).toEqual([
+      expect.objectContaining({
+        reason: 'malicious',
+        reporter: 'bob',
+        status: 'open',
+        package: { id, name: 'demo-pack', status: 'published' },
+      }),
+    ]);
+
+    expect(
+      (await h.call('POST', `/api/v1/packages/${id}/remove`, { token: alice, body: { reason: 'x' } })).status,
+    ).toBe(403);
+    const removed = await h.call('POST', `/api/v1/packages/${id}/remove`, {
+      token: root,
+      body: { reason: 'Reads private keys.' },
+    });
+    expect(removed.body).toMatchObject({ status: 'removed', statusReason: 'Reads private keys.' });
+    expect((await h.call('GET', `/api/v1/packages/${id}`)).status).toBe(404);
+    expect((await h.call('GET', '/api/v1/reports', { token: root })).body.items).toEqual([]);
+    // The maintainer still sees it, with the reason, but cannot delete it to add it again.
+    const mine = await h.call('GET', '/api/v1/me/packages', { token: alice });
+    expect(mine.body.items[0]).toMatchObject({ status: 'removed', statusReason: 'Reads private keys.' });
+    expect((await h.call('DELETE', `/api/v1/packages/${id}`, { token: alice })).status).toBe(403);
+    // A refresh does not bring it back.
+    await h.call('POST', `/api/v1/packages/${id}/refresh`, { token: alice });
+    expect((await h.call('GET', `/api/v1/packages/${id}`)).status).toBe(404);
+
+    const restored = await h.call('POST', `/api/v1/packages/${id}/restore`, { token: root });
+    expect(restored.body).toMatchObject({ status: 'published', statusReason: null });
+    const other = await h.call('POST', `/api/v1/packages/${id}/reports`, {
+      token: bob,
+      body: { reason: 'broken' },
+    });
+    const dismissed = await h.call('POST', `/api/v1/reports/${other.body.id}/dismiss`, { token: root });
+    expect(dismissed.body.status).toBe('dismissed');
+  });
+});
+
+describe('automatic refresh', () => {
+  it('publishes new tags, and keeps the previous version when a new one is blocked', async () => {
+    const { h, repo } = await setup();
+    const id = (
+      await h.call('POST', '/api/v1/packages', { token: h.tokens.editor, body: { source: 'acme/demo-pack' } })
+    ).body.package.id;
+    await commit(repo, demoPackage('1.1.0'), 'v1.1.0');
+    expect(await refreshAll(h.db, h.indexer)).toEqual({ refreshed: 1, failed: [] });
+    expect((await h.call('GET', `/api/v1/packages/${id}`)).body.latestVersion).toBe('1.1.0');
+
+    const hidden = [...'evil'].map((ch) => String.fromCodePoint(0xe0000 + ch.charCodeAt(0))).join('');
+    await commit(
+      repo,
+      demoPackage('1.2.0', { '.apm/agents/reviewer.agent.md': `---\ndescription: x\n---\nText${hidden}\n` }),
+      'v1.2.0',
+    );
+    await refreshAll(h.db, h.indexer);
+    const pkg = (await h.call('GET', `/api/v1/packages/${id}`)).body;
+    expect(pkg).toMatchObject({ status: 'published', latestVersion: '1.1.0', scan: 'clean' });
+    const versions = (await h.call('GET', `/api/v1/packages/${id}/versions`)).body.items;
+    expect(versions.find((v: { version: string }) => v.version === '1.2.0').scanBlocked).toBe(true);
+  });
+});
+
+describe('database migrations', () => {
+  it('keeps accounts, packages and their versions when upgrading from version 2', async () => {
+    const file = `${await tmpDir()}/old.sqlite`;
+    const old = new Database(file);
+    old.exec('CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)');
+    for (const [i, m] of MIGRATIONS.slice(0, 2).entries()) {
+      old.exec(m);
+      old.prepare('INSERT INTO schema_migrations VALUES (?, ?)').run(i + 1, 'then');
+    }
+    old.exec(`
+      INSERT INTO users (id, email, password_hash, role, created_at) VALUES (1, 'a@b.c', 'x', 'admin', 'then');
+      INSERT INTO catalogs (id, slug, name, visibility, created_at) VALUES (1, 'default', 'C', 'public', 'then');
+      INSERT INTO packages (id, catalog_id, name, source, tools, tags, status, created_at, updated_at, declared_tools)
+        VALUES (7, 1, 'old', 'acme/old', '["claude"]', '[]', 'pending', 'then', 'then', '["claude"]');
+      INSERT INTO package_versions (id, package_id, version, ref, summary, indexed_at) VALUES (3, 7, '1.0.0', 'v1.0.0', '{}', 'then');
+    `);
+    old.close();
+
+    const db = openDb(file);
+    expect(db.prepare('SELECT email, role, github_id FROM users').get()).toEqual({
+      email: 'a@b.c',
+      role: 'admin',
+      github_id: null,
+    });
+    expect(
+      db.prepare('SELECT name, status, declared_tools, owner_user_id, featured FROM packages').get(),
+    ).toEqual({
+      name: 'old',
+      status: 'pending',
+      declared_tools: '["claude"]',
+      owner_user_id: null,
+      featured: 0,
+    });
+    // The versions still point to their package: deleting it deletes them.
+    db.prepare('DELETE FROM packages WHERE id = 7').run();
+    expect(db.prepare('SELECT COUNT(*) AS n FROM package_versions').get()).toEqual({ n: 0 });
+    db.close();
+  });
+});
+
+describe('a repository listed once', () => {
+  it('reads it again under its name instead of adding a second entry', async () => {
+    const { h, signIn } = await setup();
+    const alice = (await signIn('alice')).body.token as string;
+    const first = await h.call('POST', '/api/v1/packages', {
+      token: alice,
+      body: { source: 'acme/demo-pack', name: 'demo-review', tools: ['claude'] },
+    });
+    expect(first.body.package.name).toBe('demo-review');
+    const preview = await h.call('POST', '/api/v1/packages', {
+      token: alice,
+      body: { source: 'acme/demo-pack', dryRun: true },
+    });
+    expect(preview.body).toMatchObject({
+      name: 'demo-review',
+      nameAvailable: true,
+      listedAs: { id: first.body.package.id, name: 'demo-review' },
+      tools: ['claude'],
+    });
+    const again = await h.call('POST', '/api/v1/packages', {
+      token: alice,
+      body: { source: 'acme/demo-pack' },
+    });
+    expect(again.body.package.id).toBe(first.body.package.id);
+    const renamed = await h.call('POST', '/api/v1/packages', {
+      token: alice,
+      body: { source: 'acme/demo-pack', name: 'other-name' },
+    });
+    expect([renamed.status, renamed.body.error.code]).toEqual([409, 'ALREADY_LISTED']);
+    expect((await h.call('GET', '/api/v1/packages')).body.total).toBe(1);
+  });
+});

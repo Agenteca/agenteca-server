@@ -1,6 +1,6 @@
 {
   "name": "@agenteca/server",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Serveur Agenteca : API REST et index du catalogue d'agents IA.",
   "license": "AGPL-3.0-only",
   "type": "module",

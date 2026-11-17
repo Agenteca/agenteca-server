@@ -13,6 +13,12 @@ services:
       # and printed once in the logs (docker compose logs server).
       AGENTECA_ADMIN_EMAIL: ${AGENTECA_ADMIN_EMAIL:-admin@localhost}
       AGENTECA_ADMIN_PASSWORD: ${AGENTECA_ADMIN_PASSWORD:-}
+      AGENTECA_WEB_URL: ${AGENTECA_WEB_URL:-http://localhost:3000}
+      # Sign-in with GitHub (optional): a GitHub OAuth App whose callback is
+      # <AGENTECA_WEB_URL>/auth/github/callback. Keep the secret in a .env file.
+      AGENTECA_GITHUB_CLIENT_ID: ${AGENTECA_GITHUB_CLIENT_ID:-}
+      AGENTECA_GITHUB_CLIENT_SECRET: ${AGENTECA_GITHUB_CLIENT_SECRET:-}
+      AGENTECA_ADMIN_GITHUB: ${AGENTECA_ADMIN_GITHUB:-}
     volumes:
       - agenteca-data:/data
     ports:
@@ -23,6 +29,7 @@ services:
     restart: unless-stopped
     environment:
       AGENTECA_API_URL: http://server:8080
+      AGENTECA_SITE_URL: ${AGENTECA_WEB_URL:-http://localhost:3000}
     ports:
       - '3000:3000'
     depends_on:

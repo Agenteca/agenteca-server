@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import {
+  type AppOptions,
   createApp,
   createUser,
   type Db,
@@ -51,6 +52,8 @@ export function demoPackage(version: string, extra: Record<string, string> = {})
 
 export interface Harness {
   db: Db;
+  /** Indexer options of the server, to call the indexer directly. */
+  indexer: NonNullable<AppOptions['indexer']>;
   tokens: Record<Role, string>;
   userIds: Record<Role, number>;
   call(
@@ -64,6 +67,7 @@ export interface Harness {
 export async function harness(
   mirrors: Record<string, string> = {},
   extensions?: ServerExtensions,
+  extra: Partial<Omit<AppOptions, 'db' | 'extensions'>> = {},
 ): Promise<Harness> {
   const db = openDb(':memory:');
   db.prepare(
@@ -77,16 +81,18 @@ export async function harness(
     tokens[role] = issueToken(db, user.id, 'api', 'test').token;
   }
   const cache = await tmpDir('agenteca-server-cache-');
-  const app = createApp({
-    db,
-    indexer: {
-      env: {
-        PATH: process.env.PATH,
-        AHUB_CACHE_DIR: cache,
-        AHUB_HOME: cache,
-        AHUB_GIT_MIRRORS: JSON.stringify(mirrors),
-      },
+  const indexer = {
+    env: {
+      PATH: process.env.PATH,
+      AHUB_CACHE_DIR: cache,
+      AHUB_HOME: cache,
+      AHUB_GIT_MIRRORS: JSON.stringify(mirrors),
     },
+  };
+  const app = createApp({
+    ...extra,
+    db,
+    indexer,
     ...(extensions
       ? { extensions }
       : {
@@ -114,5 +120,5 @@ export async function harness(
     }
     return { status: res.status, body };
   };
-  return { db, tokens, userIds, call };
+  return { db, indexer, tokens, userIds, call };
 }

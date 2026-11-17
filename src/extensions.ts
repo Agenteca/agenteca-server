@@ -11,6 +11,11 @@ export interface User {
   id: number;
   email: string;
   role: Role;
+  /** GitHub login, for an account that signs in with GitHub. */
+  login?: string;
+  /** Display name and avatar from the GitHub profile. */
+  name?: string;
+  avatarUrl?: string;
 }
 
 export interface CatalogRef {
@@ -25,7 +30,10 @@ export type Action =
   | 'catalog.manage'
   | 'package.read'
   | 'package.publish'
+  /** Add one's own repositories to a catalog; the server checks with the git host that the user maintains them. */
+  | 'package.submit'
   | 'package.delete'
+  | 'report.review'
   | 'user.manage';
 
 /** Authentication: resolves the user of a request. The premium edition plugs OIDC and SAML into it. */
@@ -105,10 +113,14 @@ export const defaultAccessPolicy: AccessPolicy = {
         return effective >= RANK.reader;
       case 'package.publish':
         return effective >= RANK.editor;
+      case 'package.submit':
+        // Any signed-in account may add the repositories it maintains to a public catalog.
+        return catalog?.visibility === 'public' ? user !== null : effective >= RANK.editor;
       case 'package.delete':
       case 'catalog.manage':
         return effective >= RANK.admin;
       case 'catalog.create':
+      case 'report.review':
       case 'user.manage':
         return global >= RANK.admin;
     }

@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Agenteca Server",
-    "version": "0.1.0",
+    "version": "0.2.0",
     "description": "Catalog of AI agents: search, package content before installation, publication, export to native marketplaces.",
     "license": {
       "name": "AGPL-3.0-only",
@@ -19,7 +19,7 @@
       "bearerAuth": {
         "type": "http",
         "scheme": "bearer",
-        "description": "Session token (`POST /api/v1/auth/login`) or API token (`POST /api/v1/tokens`)."
+        "description": "Session token (`POST /api/v1/auth/login` or `POST /api/v1/auth/github`) or API token (`POST /api/v1/tokens`)."
       }
     },
     "schemas": {
@@ -38,16 +38,39 @@
             "type": "integer"
           },
           "email": {
-            "type": "string"
+            "type": "string",
+            "description": "For a GitHub account, its GitHub no-reply address."
           },
           "role": {
             "$ref": "#/components/schemas/Role"
+          },
+          "login": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "GitHub login, for an account that signs in with GitHub."
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "avatarUrl": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [
           "id",
           "email",
-          "role"
+          "role",
+          "login",
+          "name",
+          "avatarUrl"
         ]
       },
       "Error": {
@@ -150,6 +173,80 @@
           "cursor"
         ]
       },
+      "PackageStatus": {
+        "type": "string",
+        "enum": [
+          "published",
+          "pending",
+          "blocked",
+          "removed"
+        ],
+        "description": "`published`: visible to everyone. `pending`: waiting for a validation. `blocked`: no version passes the security scan. `removed`: taken down by a moderator. Only maintainers and editors see the last three."
+      },
+      "ContentCounts": {
+        "type": "object",
+        "properties": {
+          "skills": {
+            "type": "integer"
+          },
+          "agents": {
+            "type": "integer"
+          },
+          "commands": {
+            "type": "integer"
+          },
+          "instructions": {
+            "type": "integer"
+          },
+          "hooks": {
+            "type": "integer"
+          },
+          "mcpServers": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "skills",
+          "agents",
+          "commands",
+          "instructions",
+          "hooks",
+          "mcpServers"
+        ],
+        "description": "What the latest version contains."
+      },
+      "Owner": {
+        "type": [
+          "object",
+          "null"
+        ],
+        "properties": {
+          "login": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "avatarUrl": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "login",
+          "name",
+          "avatarUrl"
+        ],
+        "description": "Account that added the package."
+      },
       "Package": {
         "type": "object",
         "properties": {
@@ -206,13 +303,40 @@
             ]
           },
           "status": {
-            "type": "string",
-            "enum": [
-              "published",
-              "pending"
+            "$ref": "#/components/schemas/PackageStatus"
+          },
+          "statusReason": {
+            "type": [
+              "string",
+              "null"
             ]
           },
+          "scan": {
+            "type": "string",
+            "enum": [
+              "clean",
+              "warnings",
+              "blocked"
+            ],
+            "description": "Result of the security scan for the latest version."
+          },
+          "contents": {
+            "$ref": "#/components/schemas/ContentCounts"
+          },
+          "owner": {
+            "$ref": "#/components/schemas/Owner"
+          },
+          "featured": {
+            "type": "boolean"
+          },
           "installCommand": {
+            "type": "string"
+          },
+          "webUrl": {
+            "type": "string",
+            "description": "Page of the package on the web site."
+          },
+          "createdAt": {
             "type": "string"
           },
           "updatedAt": {
@@ -232,8 +356,283 @@
           "nativePlugin",
           "latestVersion",
           "status",
+          "statusReason",
+          "scan",
+          "contents",
+          "owner",
+          "featured",
           "installCommand",
+          "createdAt",
           "updatedAt"
+        ]
+      },
+      "Finding": {
+        "type": "object",
+        "properties": {
+          "ruleId": {
+            "type": "string"
+          },
+          "severity": {
+            "type": "string",
+            "enum": [
+              "critical",
+              "warning",
+              "info"
+            ]
+          },
+          "path": {
+            "type": "string"
+          },
+          "line": {
+            "type": "integer"
+          },
+          "column": {
+            "type": "integer"
+          },
+          "message": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "ruleId",
+          "severity",
+          "path",
+          "line",
+          "column",
+          "message"
+        ]
+      },
+      "Preview": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "nameAvailable": {
+            "type": "boolean"
+          },
+          "listedAs": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "properties": {
+              "id": {
+                "type": "integer"
+              },
+              "name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "name"
+            ],
+            "description": "The repository is already in the catalog under this entry: publishing reads it again."
+          },
+          "source": {
+            "type": "string"
+          },
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "license": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "tools": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Tool"
+            }
+          },
+          "nativePlugin": {
+            "type": "boolean"
+          },
+          "latestVersion": {
+            "type": "string"
+          },
+          "versions": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "version": {
+                  "type": "string"
+                },
+                "ref": {
+                  "type": "string"
+                },
+                "scanBlocked": {
+                  "type": "boolean"
+                },
+                "findingCount": {
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "version",
+                "ref",
+                "scanBlocked",
+                "findingCount"
+              ]
+            }
+          },
+          "scanBlocked": {
+            "type": "boolean",
+            "description": "Every version is blocked: the package would not be published."
+          },
+          "findings": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Finding"
+            },
+            "description": "Findings of the most recent version."
+          },
+          "contents": {
+            "type": "object",
+            "properties": {
+              "skills": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "name": {
+                      "type": "string"
+                    },
+                    "description": {
+                      "type": "string"
+                    },
+                    "files": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  },
+                  "required": [
+                    "name",
+                    "files"
+                  ]
+                }
+              },
+              "agents": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "commands": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "instructions": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "hooks": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "name": {
+                      "type": "string"
+                    },
+                    "events": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  },
+                  "required": [
+                    "name",
+                    "events"
+                  ]
+                }
+              },
+              "mcpServers": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "name": {
+                      "type": "string"
+                    },
+                    "transport": {
+                      "type": "string"
+                    },
+                    "command": {
+                      "type": "string"
+                    },
+                    "args": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "url": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "name"
+                  ]
+                }
+              }
+            },
+            "required": [
+              "skills",
+              "agents",
+              "commands",
+              "instructions",
+              "hooks",
+              "mcpServers"
+            ]
+          },
+          "skipped": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "ref": {
+                  "type": "string"
+                },
+                "reason": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "ref",
+                "reason"
+              ]
+            }
+          }
+        },
+        "required": [
+          "name",
+          "nameAvailable",
+          "listedAs",
+          "source",
+          "description",
+          "license",
+          "tools",
+          "nativePlugin",
+          "latestVersion",
+          "versions",
+          "scanBlocked",
+          "findings",
+          "contents",
+          "skipped"
         ]
       },
       "Version": {
@@ -275,42 +674,6 @@
           "scanBlocked",
           "findingCount",
           "indexedAt"
-        ]
-      },
-      "Finding": {
-        "type": "object",
-        "properties": {
-          "ruleId": {
-            "type": "string"
-          },
-          "severity": {
-            "type": "string",
-            "enum": [
-              "critical",
-              "warning",
-              "info"
-            ]
-          },
-          "path": {
-            "type": "string"
-          },
-          "line": {
-            "type": "integer"
-          },
-          "column": {
-            "type": "integer"
-          },
-          "message": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "ruleId",
-          "severity",
-          "path",
-          "line",
-          "column",
-          "message"
         ]
       },
       "VersionDetail": {
@@ -457,12 +820,20 @@
                 "items": {
                   "$ref": "#/components/schemas/Finding"
                 }
+              },
+              "readme": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "README of the package at this version (Markdown, shown on the site, never installed)."
               }
             },
             "required": [
               "contents",
               "files",
-              "findings"
+              "findings",
+              "readme"
             ]
           }
         ]
@@ -491,6 +862,125 @@
           "size",
           "sha256",
           "content"
+        ]
+      },
+      "Repository": {
+        "type": "object",
+        "properties": {
+          "fullName": {
+            "type": "string"
+          },
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "pushedAt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "fork": {
+            "type": "boolean"
+          },
+          "isAdmin": {
+            "type": "boolean"
+          },
+          "packages": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "integer"
+                },
+                "name": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "name"
+              ]
+            },
+            "description": "Packages of this repository already in the catalog."
+          }
+        },
+        "required": [
+          "fullName",
+          "description",
+          "pushedAt",
+          "fork",
+          "isAdmin",
+          "packages"
+        ]
+      },
+      "Report": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "integer"
+          },
+          "package": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "integer"
+              },
+              "name": {
+                "type": "string"
+              },
+              "status": {
+                "$ref": "#/components/schemas/PackageStatus"
+              }
+            },
+            "required": [
+              "id",
+              "name",
+              "status"
+            ]
+          },
+          "reason": {
+            "type": "string",
+            "enum": [
+              "malicious",
+              "spam",
+              "broken",
+              "license",
+              "other"
+            ]
+          },
+          "details": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "open",
+              "dismissed",
+              "actioned"
+            ]
+          },
+          "reporter": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "createdAt": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "package",
+          "reason",
+          "details",
+          "status",
+          "reporter",
+          "createdAt"
         ]
       }
     },
@@ -1541,6 +2031,44 @@
           },
           {
             "schema": {
+              "type": "string",
+              "maxLength": 40,
+              "description": "Keeps only the packages with this tag."
+            },
+            "required": false,
+            "name": "tag",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "enum": [
+                "true",
+                "false"
+              ],
+              "description": "Only the featured packages."
+            },
+            "required": false,
+            "name": "featured",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "enum": [
+                "relevance",
+                "updated",
+                "name"
+              ],
+              "default": "relevance",
+              "description": "`relevance`: best matches first when searching, featured packages first otherwise."
+            },
+            "required": false,
+            "name": "sort",
+            "in": "query"
+          },
+          {
+            "schema": {
               "type": "integer",
               "minimum": 1,
               "default": 1
@@ -1611,8 +2139,8 @@
         "tags": [
           "Packages"
         ],
-        "summary": "Adds a repository to the catalog (editor)",
-        "description": "Reads the tags and the manifests of the repository, indexes the versions and their content, and scans each version. No code from the repository is executed.",
+        "summary": "Adds a repository to the catalog",
+        "description": "Reads the tags and the manifests of the repository, indexes the versions and their content, and scans each version. No code from the repository is executed. Editors add any repository; other accounts signed in with GitHub add the public GitHub repositories they can write to. A package is published at once when a version passes the security scan. With `dryRun`, nothing is written: the answer shows what would be published.",
         "security": [
           {
             "bearerAuth": []
@@ -1658,6 +2186,10 @@
                     "example": [
                       "claude"
                     ]
+                  },
+                  "dryRun": {
+                    "type": "boolean",
+                    "description": "Reads and scans without writing anything."
                   }
                 },
                 "required": [
@@ -1668,6 +2200,16 @@
           }
         },
         "responses": {
+          "200": {
+            "description": "Preview (dryRun): nothing written",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Preview"
+                }
+              }
+            }
+          },
           "201": {
             "description": "Package indexed",
             "content": {
@@ -1771,6 +2313,26 @@
                 }
               }
             }
+          },
+          "429": {
+            "description": "Too many requests",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "GitHub unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
         }
       }
@@ -1820,7 +2382,7 @@
         "tags": [
           "Packages"
         ],
-        "summary": "Removes a package from the catalog (admin)",
+        "summary": "Deletes a package from the catalog (its maintainer or an administrator)",
         "security": [
           {
             "bearerAuth": []
@@ -1891,6 +2453,125 @@
             }
           }
         }
+      },
+      "patch": {
+        "tags": [
+          "Packages"
+        ],
+        "summary": "Edits the catalog entry of a package (maintainer or editor)",
+        "description": "The description, tags and tools set here are kept when the package is refreshed. `null` goes back to what the package declares. Only catalog administrators set `featured`.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "integer",
+              "exclusiveMinimum": 0,
+              "example": 1
+            },
+            "required": true,
+            "name": "id",
+            "in": "path"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "description": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "minLength": 1,
+                    "maxLength": 300
+                  },
+                  "tags": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 40
+                    },
+                    "maxItems": 20
+                  },
+                  "tools": {
+                    "type": [
+                      "array",
+                      "null"
+                    ],
+                    "items": {
+                      "$ref": "#/components/schemas/Tool"
+                    },
+                    "minItems": 1,
+                    "maxItems": 4
+                  },
+                  "featured": {
+                    "type": "boolean"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Package updated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Package"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Insufficient rights",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
       }
     },
     "/api/v1/packages/{id}/refresh": {
@@ -1898,7 +2579,8 @@
         "tags": [
           "Packages"
         ],
-        "summary": "Reads the repository of a package again (editor)",
+        "summary": "Reads the repository of a package again (maintainer or editor)",
+        "description": "New version tags are also picked up automatically every few hours.",
         "security": [
           {
             "bearerAuth": []
@@ -1974,6 +2656,16 @@
           },
           "422": {
             "description": "Unprocessable content",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests",
             "content": {
               "application/json": {
                 "schema": {
@@ -2136,6 +2828,752 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/File"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Insufficient rights",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/auth/providers": {
+      "get": {
+        "tags": [
+          "Accounts"
+        ],
+        "summary": "Available sign-in methods",
+        "responses": {
+          "200": {
+            "description": "Sign-in methods",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "github": {
+                      "type": [
+                        "object",
+                        "null"
+                      ],
+                      "properties": {
+                        "clientId": {
+                          "type": "string"
+                        },
+                        "authorizeUrl": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "clientId",
+                        "authorizeUrl"
+                      ]
+                    },
+                    "password": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "github",
+                    "password"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/auth/github": {
+      "post": {
+        "tags": [
+          "Accounts"
+        ],
+        "summary": "Opens a session with GitHub",
+        "description": "Takes the code that GitHub sent back to the site after the user agreed, creates the account on first sign-in and opens a session. No GitHub scope is requested: only public data is read. The GitHub token is kept in memory for one hour to check repository access, never stored.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "code": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 200
+                  },
+                  "redirectUri": {
+                    "type": "string",
+                    "format": "uri"
+                  }
+                },
+                "required": [
+                  "code",
+                  "redirectUri"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Session opened",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "token": {
+                      "type": "string"
+                    },
+                    "expiresAt": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "user": {
+                      "$ref": "#/components/schemas/User"
+                    }
+                  },
+                  "required": [
+                    "token",
+                    "expiresAt",
+                    "user"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "GitHub unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/me/github/repositories": {
+      "get": {
+        "tags": [
+          "Accounts"
+        ],
+        "summary": "Public GitHub repositories the current user can write to",
+        "description": "To pick a repository to add. Needs a sign-in with GitHub during the last hour.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Repositories",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/Repository"
+                      }
+                    }
+                  },
+                  "required": [
+                    "items"
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Insufficient rights",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "GitHub unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/me/packages": {
+      "get": {
+        "tags": [
+          "Accounts"
+        ],
+        "summary": "Packages added by the current user, whatever their status",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Packages",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/Package"
+                      }
+                    }
+                  },
+                  "required": [
+                    "items"
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/tags": {
+      "get": {
+        "tags": [
+          "Packages"
+        ],
+        "summary": "Most used tags of the published packages",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string"
+            },
+            "required": false,
+            "name": "catalog",
+            "in": "query"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Tags",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "tag": {
+                            "type": "string"
+                          },
+                          "count": {
+                            "type": "integer"
+                          }
+                        },
+                        "required": [
+                          "tag",
+                          "count"
+                        ]
+                      }
+                    }
+                  },
+                  "required": [
+                    "items"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/packages/{id}/remove": {
+      "post": {
+        "tags": [
+          "Moderation"
+        ],
+        "summary": "Takes a package down (administrator)",
+        "description": "The package disappears from the catalog; its maintainer still sees it, with the reason. Open reports about it are closed.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "integer",
+              "exclusiveMinimum": 0,
+              "example": 1
+            },
+            "required": true,
+            "name": "id",
+            "in": "path"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "reason": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 500
+                  }
+                },
+                "required": [
+                  "reason"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Package removed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Package"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Insufficient rights",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/packages/{id}/restore": {
+      "post": {
+        "tags": [
+          "Moderation"
+        ],
+        "summary": "Puts a removed package back (administrator)",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "integer",
+              "exclusiveMinimum": 0,
+              "example": 1
+            },
+            "required": true,
+            "name": "id",
+            "in": "path"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Package restored",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Package"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Insufficient rights",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/packages/{id}/reports": {
+      "post": {
+        "tags": [
+          "Moderation"
+        ],
+        "summary": "Reports a package to the moderators (signed in)",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "integer",
+              "exclusiveMinimum": 0,
+              "example": 1
+            },
+            "required": true,
+            "name": "id",
+            "in": "path"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "reason": {
+                    "type": "string",
+                    "enum": [
+                      "malicious",
+                      "spam",
+                      "broken",
+                      "license",
+                      "other"
+                    ]
+                  },
+                  "details": {
+                    "type": "string",
+                    "maxLength": 2000,
+                    "default": ""
+                  }
+                },
+                "required": [
+                  "reason"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Report recorded",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "id"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/reports": {
+      "get": {
+        "tags": [
+          "Moderation"
+        ],
+        "summary": "Reports to review (administrator)",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "enum": [
+                "open",
+                "all"
+              ],
+              "default": "open"
+            },
+            "required": false,
+            "name": "status",
+            "in": "query"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Reports",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/Report"
+                      }
+                    }
+                  },
+                  "required": [
+                    "items"
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Insufficient rights",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/reports/{id}/dismiss": {
+      "post": {
+        "tags": [
+          "Moderation"
+        ],
+        "summary": "Closes a report without action (administrator)",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "integer",
+              "exclusiveMinimum": 0,
+              "example": 1
+            },
+            "required": true,
+            "name": "id",
+            "in": "path"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Report closed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Report"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Insufficient rights",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
                 }
               }
             }

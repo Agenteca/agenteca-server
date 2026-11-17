@@ -2,18 +2,22 @@ import {
   canonicalDepString,
   createContext,
   type DepRef,
+  ensureMirror,
+  git,
+  hasBlocking,
   inspectPackage,
   lsRemote,
   parseDepString,
   type ProjectContext,
   repoLocation,
+  scanFiles,
   sha256Hex,
   SUPPORTED_TARGETS,
   versionsFromTags,
 } from '@agenteca/core';
 import os from 'node:os';
 import semver from 'semver';
-import type { Db, PackageRow } from './db.js';
+import type { Db, PackageRow, PackageStatus } from './db.js';
 
 export interface IndexerOptions {
   env?: NodeJS.ProcessEnv;
@@ -25,7 +29,30 @@ export interface IndexResult {
   packageId: number;
   name: string;
   versions: string[];
+  /** Every indexed version is blocked by the security scan. */
   scanBlocked: boolean;
+  status: PackageStatus;
+  skipped: Array<{ ref: string; reason: string }>;
+}
+
+type Inspected = Awaited<ReturnType<typeof inspectPackage>>;
+
+/** What reading a repository found, before anything is written. */
+export interface Inspection {
+  /** Repository reference without a version (OpenAPM form). */
+  source: string;
+  ref: DepRef;
+  /** Name declared by the package. */
+  name: string;
+  description: string | null;
+  license: string | null;
+  inferredTools: string[];
+  nativePlugin: boolean;
+  /** Versions read, most recent first. */
+  versions: Array<{ version: string; ref: string; info: Inspected; readme: string | null }>;
+  /** Index in `versions` of the most recent version that the scan does not block. */
+  latestClean: number | undefined;
+  hasTags: boolean;
   skipped: Array<{ ref: string; reason: string }>;
 }
 
@@ -61,17 +88,51 @@ export function parseSource(source: string): { ref: DepRef; base: string } {
   return { ref, base: canonicalDepString(rest) };
 }
 
+const README = /^readme(\.md|\.markdown)?$/i;
+const README_MAX = 256 * 1024;
+
 /**
- * Indexes a repository: reads its tags, then for each version kept reads the
- * manifest, the content and the result of the scan. Nothing is executed.
+ * README of the package at a commit, read from the local mirror of the repository. It is shown on
+ * the site only, never installed; a README that the scan would block (hidden text) is not shown.
  */
-export async function indexPackage(
-  db: Db,
-  catalogId: number,
-  source: string,
-  overrides: { name?: string; tags?: string[]; tools?: string[]; status?: 'published' | 'pending' },
-  opts: IndexerOptions = {},
-): Promise<IndexResult> {
+async function readReadme(
+  ref: DepRef,
+  ctx: ProjectContext,
+  commit: string | undefined,
+): Promise<string | null> {
+  if (!commit) return null;
+  try {
+    const dir = await ensureMirror(repoLocation(ref, ctx.git), ctx.git, false);
+    const prefix = ref.virtualPath ? `${ref.virtualPath.replace(/\/+$/, '')}/` : '';
+    const names = (await git(['--git-dir', dir, 'ls-tree', '--name-only', commit, prefix || '.']))
+      .split('\n')
+      .map((n) => n.slice(prefix.length))
+      .filter((n) => README.test(n));
+    if (names.length === 0) return null;
+    const text = await git(['--git-dir', dir, 'show', `${commit}:${prefix}${names.sort()[0]}`]);
+    if (text.length > README_MAX || text.includes('\u0000')) return null;
+    if (hasBlocking(scanFiles([{ path: 'README.md', bytes: Buffer.from(text) }]))) return null;
+    return text;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Tools declared by the package itself; failing that, every supported tool. A publisher can state
+ * them explicitly (a native plugin of a single tool declares no target), and that choice is kept.
+ */
+export function toolsFromSummary(summary: { declaredTargets?: string[] }): string[] {
+  const declared = summary.declaredTargets?.filter((t) =>
+    (SUPPORTED_TARGETS as readonly string[]).includes(t),
+  );
+  return declared && declared.length > 0 && !summary.declaredTargets!.includes('all')
+    ? declared
+    : [...SUPPORTED_TARGETS];
+}
+
+/** Reads a repository: its tags, then for each version kept the manifest, the content and the scan. Nothing is executed or written. */
+export async function inspectSource(source: string, opts: IndexerOptions = {}): Promise<Inspection> {
   const { ref, base } = parseSource(source);
   const ctx = indexerContext(opts.env);
   const shortName = ref.virtualPath ? ref.virtualPath.split('/').pop()! : ref.repo!;
@@ -86,100 +147,144 @@ export async function indexPackage(
       `repository unreachable: ${e instanceof Error ? e.message : String(e)}`,
     );
   }
-  const versions = versionsFromTags(refs.tags.keys(), shortName);
-  const ordered = semver.rsort([...versions.keys()]).filter((v) => semver.prerelease(v) === null);
+  const tagged = versionsFromTags(refs.tags.keys(), shortName);
+  const ordered = semver.rsort([...tagged.keys()]).filter((v) => semver.prerelease(v) === null);
   const targets: Array<{ version: string; ref: string | undefined }> = ordered
     .slice(0, opts.maxVersions ?? 10)
-    .map((v) => ({ version: v, ref: versions.get(v)! }));
+    .map((v) => ({ version: v, ref: tagged.get(v)! }));
   // Without a SemVer tag, the default branch stands in for a version.
   if (targets.length === 0) targets.push({ version: refs.defaultBranch ?? 'HEAD', ref: ref.ref });
 
-  const inspected: Array<{ version: string; ref: string; info: Awaited<ReturnType<typeof inspectPackage>> }> =
-    [];
-  const skipped: IndexResult['skipped'] = [];
+  const versions: Inspection['versions'] = [];
+  const skipped: Inspection['skipped'] = [];
   for (const t of targets) {
     const dep = t.ref ? `${base}#${t.ref}` : base;
     try {
-      inspected.push({
+      const info = await inspectPackage(ctx, dep, { includeText: true });
+      versions.push({
         version: t.version,
         ref: t.ref ?? refs.defaultBranch ?? 'HEAD',
-        info: await inspectPackage(ctx, dep, { includeText: true }),
+        info,
+        readme: await readReadme(ref, ctx, info.commit),
       });
     } catch (e) {
       skipped.push({ ref: t.ref ?? 'HEAD', reason: e instanceof Error ? e.message : String(e) });
     }
   }
-  if (inspected.length === 0) {
+  if (versions.length === 0) {
     throw new IndexError(
       422,
       'PACKAGE_INVALID',
       `no readable version: ${skipped.map((s) => `${s.ref} — ${s.reason}`).join('; ')}`,
     );
   }
+  const summary = versions[0]!.info.summary;
+  const clean = versions.findIndex((v) => !v.info.blocked);
+  return {
+    source: base,
+    ref,
+    name: summary.name,
+    description: summary.description ?? null,
+    license: summary.license ?? null,
+    inferredTools: toolsFromSummary(summary),
+    nativePlugin: summary.layout === 'plugin',
+    versions,
+    latestClean: clean === -1 ? undefined : clean,
+    hasTags: ordered.length > 0,
+    skipped,
+  };
+}
 
-  const latest = inspected[0]!;
-  const summary = latest.info.summary;
-  const name = overrides.name ?? summary.name;
-  const declared = summary.declaredTargets?.filter((t) =>
-    (SUPPORTED_TARGETS as readonly string[]).includes(t),
-  );
-  // Tools declared by the package itself; failing that, every supported tool. A publisher can state
-  // them explicitly (a native plugin of a single tool declares no target), and that choice is kept.
-  const inferredTools =
-    declared && declared.length > 0 && !summary.declaredTargets!.includes('all')
-      ? declared
-      : [...SUPPORTED_TARGETS];
-  const hasTags = ordered.length > 0;
+export interface IndexOverrides {
+  name?: string;
+  tags?: string[];
+  tools?: string[];
+  /** Forced status (premium validation workflow). */
+  status?: 'published' | 'pending';
+  /** Account that adds the package; kept when the package already exists. */
+  ownerUserId?: number;
+}
+
+/**
+ * Writes what `inspectSource` found. The most recent version that passes the scan becomes the
+ * latest one; when none passes, the package is `blocked`. A package taken down by a moderator
+ * stays down, and one waiting for a validation keeps waiting.
+ */
+export function writeIndex(
+  db: Db,
+  catalogId: number,
+  insp: Inspection,
+  overrides: IndexOverrides = {},
+): IndexResult {
+  const name = overrides.name ?? insp.name;
+  const latest = insp.versions[insp.latestClean ?? 0]!;
+  const allBlocked = insp.latestClean === undefined;
   const now = new Date().toISOString();
 
-  const write = db.transaction((): number => {
+  const write = db.transaction((): { id: number; status: PackageStatus } => {
     const existing = db
       .prepare('SELECT * FROM packages WHERE catalog_id = ? AND name = ?')
       .get(catalogId, name) as PackageRow | undefined;
-    let packageId: number;
+    if (existing && existing.source !== insp.source)
+      throw new IndexError(
+        409,
+        'NAME_TAKEN',
+        `a package "${name}" already exists in this catalog with another source; give this one another name with the "name" field`,
+      );
     const statedTools: string[] | null =
       overrides.tools ??
       (existing?.declared_tools ? (JSON.parse(existing.declared_tools) as string[]) : null);
-    const tools = statedTools ?? inferredTools;
+    let status: PackageStatus;
+    let reason: string | null;
+    if (existing?.status === 'removed') {
+      status = 'removed';
+      reason = existing.status_reason;
+    } else if (allBlocked) {
+      status = 'blocked';
+      reason = 'the security scan blocks every indexed version';
+    } else {
+      status = overrides.status ?? (existing?.status === 'pending' ? 'pending' : 'published');
+      reason = null;
+    }
     const values = {
-      source: base,
-      description: summary.description ?? null,
-      license: summary.license ?? null,
-      tools: JSON.stringify(tools),
+      source: insp.source,
+      description: insp.description,
+      license: insp.license,
+      tools: JSON.stringify(statedTools ?? insp.inferredTools),
       declared_tools: statedTools ? JSON.stringify(statedTools) : null,
       tags: JSON.stringify(overrides.tags ?? (existing ? (JSON.parse(existing.tags) as string[]) : [])),
-      native_plugin: summary.layout === 'plugin' ? 1 : 0,
+      native_plugin: insp.nativePlugin ? 1 : 0,
       latest_version: latest.version,
-      latest_ref: hasTags ? latest.ref : null,
-      status: overrides.status ?? existing?.status ?? 'published',
+      latest_ref: insp.hasTags ? latest.ref : null,
+      status,
+      status_reason: reason,
+      now,
     };
+    let packageId: number;
     if (existing) {
-      if (existing.source !== base)
-        throw new IndexError(
-          409,
-          'NAME_TAKEN',
-          `a package "${name}" already exists in this catalog with another source; give this one another name with the "name" field`,
-        );
       packageId = existing.id;
       db.prepare(
-        `UPDATE packages SET description=@description, license=@license, tools=@tools, declared_tools=@declared_tools, tags=@tags, native_plugin=@native_plugin,
-         latest_version=@latest_version, latest_ref=@latest_ref, status=@status, updated_at=@now WHERE id=@id`,
-      ).run({ ...values, now, id: packageId });
+        `UPDATE packages SET description=@description, license=@license, tools=@tools, declared_tools=@declared_tools, tags=@tags,
+         native_plugin=@native_plugin, latest_version=@latest_version, latest_ref=@latest_ref, status=@status,
+         status_reason=@status_reason, refreshed_at=@now, updated_at=@now WHERE id=@id`,
+      ).run({ ...values, id: packageId });
     } else {
       const info = db
         .prepare(
-          `INSERT INTO packages (catalog_id, name, source, description, license, tools, declared_tools, tags, native_plugin, latest_version, latest_ref, status, created_at, updated_at)
-           VALUES (@catalog_id, @name, @source, @description, @license, @tools, @declared_tools, @tags, @native_plugin, @latest_version, @latest_ref, @status, @now, @now)`,
+          `INSERT INTO packages (catalog_id, name, source, description, license, tools, declared_tools, tags, native_plugin,
+           latest_version, latest_ref, status, status_reason, owner_user_id, refreshed_at, created_at, updated_at)
+           VALUES (@catalog_id, @name, @source, @description, @license, @tools, @declared_tools, @tags, @native_plugin,
+           @latest_version, @latest_ref, @status, @status_reason, @owner, @now, @now, @now)`,
         )
-        .run({ ...values, catalog_id: catalogId, name, now });
+        .run({ ...values, catalog_id: catalogId, name, owner: overrides.ownerUserId ?? null });
       packageId = Number(info.lastInsertRowid);
     }
-    for (const v of inspected) {
+    for (const v of insp.versions) {
       db.prepare('DELETE FROM package_versions WHERE package_id = ? AND ref = ?').run(packageId, v.ref);
       const vi = db
         .prepare(
-          `INSERT INTO package_versions (package_id, version, ref, commit_sha, tree_sha256, summary, scan_blocked, findings, indexed_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          `INSERT INTO package_versions (package_id, version, ref, commit_sha, tree_sha256, summary, scan_blocked, findings, indexed_at, readme)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
           packageId,
@@ -191,6 +296,7 @@ export async function indexPackage(
           v.info.blocked ? 1 : 0,
           JSON.stringify(v.info.findings),
           now,
+          v.readme,
         );
       const insertFile = db.prepare(
         'INSERT INTO package_files (version_id, path, size, sha256, content) VALUES (?, ?, ?, ?, ?)',
@@ -205,14 +311,26 @@ export async function indexPackage(
         );
       }
     }
-    return packageId;
+    return { id: packageId, status };
   });
-  const packageId = write();
+  const out = write();
   return {
-    packageId,
+    packageId: out.id,
     name,
-    versions: inspected.map((v) => v.version),
-    scanBlocked: latest.info.blocked,
-    skipped,
+    versions: insp.versions.map((v) => v.version),
+    scanBlocked: allBlocked,
+    status: out.status,
+    skipped: insp.skipped,
   };
+}
+
+/** Reads a repository and writes its index (see `inspectSource` and `writeIndex`). */
+export async function indexPackage(
+  db: Db,
+  catalogId: number,
+  source: string,
+  overrides: IndexOverrides,
+  opts: IndexerOptions = {},
+): Promise<IndexResult> {
+  return writeIndex(db, catalogId, await inspectSource(source, opts), overrides);
 }

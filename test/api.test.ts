@@ -97,9 +97,28 @@ describe('catalogue', () => {
       token: h.tokens.editor,
       body: { source: SOURCE },
     });
-    const detail = await h.call('GET', `/api/v1/packages/${created.body.package.id}/versions/1.0.0`);
+    const id = created.body.package.id;
+    expect(created.body.package).toMatchObject({ status: 'blocked', scan: 'blocked' });
+    expect(created.body.package.statusReason).toContain('security scan');
+    // Blocked: hidden from the public, shown with its findings to the people who can fix it.
+    expect((await h.call('GET', `/api/v1/packages/${id}`)).status).toBe(404);
+    expect((await h.call('GET', '/api/v1/packages')).body.total).toBe(0);
+    const detail = await h.call('GET', `/api/v1/packages/${id}/versions/1.0.0`, { token: h.tokens.editor });
     expect(detail.body.scanBlocked).toBe(true);
     expect(detail.body.findings[0]).toMatchObject({ ruleId: 'AHUB-U001', severity: 'critical' });
+
+    // A clean new tag publishes the package; the blocked version stays readable only by maintainers.
+    await commit(repo, demoPackage('1.1.0'), 'v1.1.0');
+    const fixed = await h.call('POST', `/api/v1/packages/${id}/refresh`, { token: h.tokens.editor });
+    expect(fixed.body.package).toMatchObject({ status: 'published', latestVersion: '1.1.0', scan: 'clean' });
+    expect((await h.call('GET', `/api/v1/packages/${id}/versions/1.0.0/file?path=apm.yml`)).status).toBe(403);
+    expect(
+      (
+        await h.call('GET', `/api/v1/packages/${id}/versions/1.0.0/file?path=apm.yml`, {
+          token: h.tokens.editor,
+        })
+      ).status,
+    ).toBe(200);
   });
 
   it('indexes the default branch when the repository has no tag', async () => {
@@ -288,7 +307,7 @@ describe('accounts and roles', () => {
     const created = await h.call('POST', '/api/v1/packages', { token: h.tokens.editor, body });
     expect(created.status).toBe(201);
     const id = created.body.package.id;
-    expect((await h.call('DELETE', `/api/v1/packages/${id}`, { token: h.tokens.editor })).status).toBe(403);
+    expect((await h.call('DELETE', `/api/v1/packages/${id}`, { token: h.tokens.reader })).status).toBe(403);
     expect(
       (await h.call('POST', '/api/v1/catalogs', { token: h.tokens.editor, body: { slug: 'x', name: 'X' } }))
         .status,
@@ -319,7 +338,8 @@ describe('accounts and roles', () => {
         })
       ).status,
     ).toBe(409);
-    expect((await h.call('DELETE', `/api/v1/packages/${id}`, { token: h.tokens.admin })).status).toBe(200);
+    // The account that added a package can delete it.
+    expect((await h.call('DELETE', `/api/v1/packages/${id}`, { token: h.tokens.editor })).status).toBe(200);
     expect((await h.call('GET', `/api/v1/packages/${id}`)).status).toBe(404);
   });
 
@@ -435,7 +455,7 @@ describe('premium extension points', () => {
     );
     expect((await h.call('GET', '/healthz')).body).toEqual({
       status: 'ok',
-      version: '0.1.0',
+      version: '0.2.0',
       edition: 'test',
     });
     const created = await h.call('POST', '/api/v1/packages', {

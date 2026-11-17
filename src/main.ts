@@ -6,11 +6,14 @@ import { createApp } from './app.js';
 import { bootstrapAdmin } from './auth.js';
 import { openDb } from './db.js';
 import { loadExtensions } from './extensions.js';
+import { startRefreshLoop } from './refresh.js';
 
 /**
  * Configuration through environment variables:
- *   PORT (8080), HOST (0.0.0.0), AGENTECA_DATA_DIR (./data), AGENTECA_PUBLIC_URL,
- *   AGENTECA_ADMIN_EMAIL, AGENTECA_ADMIN_PASSWORD (first start only).
+ *   PORT (8080), HOST (0.0.0.0), AGENTECA_DATA_DIR (./data), AGENTECA_PUBLIC_URL, AGENTECA_WEB_URL,
+ *   AGENTECA_ADMIN_EMAIL, AGENTECA_ADMIN_PASSWORD (first start only),
+ *   AGENTECA_GITHUB_CLIENT_ID, AGENTECA_GITHUB_CLIENT_SECRET, AGENTECA_ADMIN_GITHUB (sign-in with GitHub),
+ *   AGENTECA_REFRESH_HOURS (6; 0 turns the automatic refresh off).
  */
 async function main(): Promise<void> {
   const dataDir = path.resolve(process.env.AGENTECA_DATA_DIR ?? './data');
@@ -33,22 +36,44 @@ async function main(): Promise<void> {
   }
 
   const extensions = await loadExtensions();
+  const indexer = {
+    env: { ...process.env, AHUB_CACHE_DIR: process.env.AHUB_CACHE_DIR ?? path.join(dataDir, 'cache') },
+  };
+  const { AGENTECA_GITHUB_CLIENT_ID: clientId, AGENTECA_GITHUB_CLIENT_SECRET: clientSecret } = process.env;
+  if (Boolean(clientId) !== Boolean(clientSecret))
+    throw new Error('AGENTECA_GITHUB_CLIENT_ID and AGENTECA_GITHUB_CLIENT_SECRET go together');
   const app = createApp({
     db,
     extensions,
-    indexer: {
-      env: { ...process.env, AHUB_CACHE_DIR: process.env.AHUB_CACHE_DIR ?? path.join(dataDir, 'cache') },
-    },
+    indexer,
     ...(process.env.AGENTECA_PUBLIC_URL ? { publicUrl: process.env.AGENTECA_PUBLIC_URL } : {}),
+    ...(process.env.AGENTECA_WEB_URL ? { webUrl: process.env.AGENTECA_WEB_URL } : {}),
+    ...(clientId && clientSecret
+      ? {
+          github: {
+            clientId,
+            clientSecret,
+            adminLogins: (process.env.AGENTECA_ADMIN_GITHUB ?? '')
+              .split(',')
+              .map((l) => l.trim())
+              .filter(Boolean),
+          },
+        }
+      : {}),
   });
+  const refreshHours = Number(process.env.AGENTECA_REFRESH_HOURS ?? 6);
+  const stopRefresh =
+    refreshHours > 0 ? startRefreshLoop(db, indexer, refreshHours * 60 * 60 * 1000) : () => undefined;
   const port = Number(process.env.PORT ?? 8080);
   const hostname = process.env.HOST ?? '0.0.0.0';
   const server = serve({ fetch: app.fetch, port, hostname }, () => {
     process.stdout.write(
-      `Agenteca Server (${extensions.edition} edition) listening on http://${hostname}:${port}\n`,
+      `Agenteca Server (${extensions.edition} edition) listening on http://${hostname}:${port}` +
+        ` — sign-in with GitHub ${clientId ? 'on' : 'off'}\n`,
     );
   });
   const stop = (): void => {
+    stopRefresh();
     server.close(() => {
       db.close();
       process.exit(0);

@@ -1,8 +1,17 @@
 import { type Catalog, exportMarketplace, type MarketplaceFormat } from '@agenteca/core';
 import { createRoute, OpenAPIHono, z } from '@hono/zod-openapi';
 import type { Context } from 'hono';
-import { bearerToken, createUser, hashToken, issueToken, userFromToken, verifyPassword } from './auth.js';
-import type { CatalogRow, Db, FileRow, PackageRow, UserRow, VersionRow } from './db.js';
+import {
+  bearerToken,
+  createUser,
+  hashToken,
+  issueToken,
+  toUser,
+  upsertGitHubUser,
+  userFromToken,
+  verifyPassword,
+} from './auth.js';
+import type { CatalogRow, Db, FileRow, PackageRow, ReportRow, UserRow, VersionRow } from './db.js';
 import {
   type Action,
   type CatalogRef,
@@ -11,9 +20,19 @@ import {
   type ServerExtensions,
   type User,
 } from './extensions.js';
-import { IndexError, indexPackage, type IndexerOptions } from './indexer.js';
+import { GitHubClient, GitHubError, type GitHubOptions, GitHubTokenStore, RateLimiter } from './github.js';
+import {
+  IndexError,
+  indexPackage,
+  type IndexerOptions,
+  inspectSource,
+  type Inspection,
+  parseSource,
+  toolsFromSummary,
+  writeIndex,
+} from './indexer.js';
 
-export const API_VERSION = '0.1.0';
+export const API_VERSION = '0.2.0';
 
 export interface AppOptions {
   db: Db;
@@ -21,11 +40,22 @@ export interface AppOptions {
   indexer?: IndexerOptions;
   /** Public address of the server, used in the OpenAPI documentation. */
   publicUrl?: string;
+  /** Sign-in with GitHub. Without it, only local accounts exist and only editors add packages. */
+  github?: GitHubOptions;
+  /** Public address of the web site: package objects then carry a `webUrl`. */
+  webUrl?: string;
+  limits?: {
+    /** Packages a maintainer (not an editor) can add per day. */
+    submissionsPerDay?: number;
+    /** Repository reads (previews, additions, refreshes) a maintainer can ask for per hour. */
+    attemptsPerHour?: number;
+    reportsPerDay?: number;
+  };
 }
 
 class HttpError extends Error {
   constructor(
-    readonly status: 400 | 401 | 403 | 404 | 409 | 422,
+    readonly status: 400 | 401 | 403 | 404 | 409 | 422 | 429 | 502,
     readonly code: string,
     message: string,
   ) {
@@ -38,7 +68,36 @@ class HttpError extends Error {
 const ErrorSchema = z.object({ error: z.object({ code: z.string(), message: z.string() }) }).openapi('Error');
 const RoleSchema = z.enum(['admin', 'editor', 'reader']).openapi('Role');
 const ToolSchema = z.enum(['claude', 'codex', 'copilot', 'cursor']).openapi('Tool');
-const UserSchema = z.object({ id: z.number().int(), email: z.string(), role: RoleSchema }).openapi('User');
+const UserSchema = z
+  .object({
+    id: z.number().int(),
+    email: z.string().openapi({ description: 'For a GitHub account, its GitHub no-reply address.' }),
+    role: RoleSchema,
+    login: z
+      .string()
+      .nullable()
+      .openapi({ description: 'GitHub login, for an account that signs in with GitHub.' }),
+    name: z.string().nullable(),
+    avatarUrl: z.string().nullable(),
+  })
+  .openapi('User');
+const PackageStatusSchema = z.enum(['published', 'pending', 'blocked', 'removed']).openapi('PackageStatus', {
+  description:
+    '`published`: visible to everyone. `pending`: waiting for a validation. `blocked`: no version passes the security scan. `removed`: taken down by a moderator. Only maintainers and editors see the last three.',
+});
+const OwnerSchema = z
+  .object({ login: z.string().nullable(), name: z.string().nullable(), avatarUrl: z.string().nullable() })
+  .openapi('Owner');
+const ContentCountsSchema = z
+  .object({
+    skills: z.number().int(),
+    agents: z.number().int(),
+    commands: z.number().int(),
+    instructions: z.number().int(),
+    hooks: z.number().int(),
+    mcpServers: z.number().int(),
+  })
+  .openapi('ContentCounts');
 const CatalogSchema = z
   .object({
     slug: z.string(),
@@ -66,8 +125,17 @@ const PackageSchema = z
       .boolean()
       .openapi({ description: 'The repository also has the layout of a native plugin.' }),
     latestVersion: z.string().nullable(),
-    status: z.enum(['published', 'pending']),
+    status: PackageStatusSchema,
+    statusReason: z.string().nullable(),
+    scan: z.enum(['clean', 'warnings', 'blocked']).openapi({
+      description: 'Result of the security scan for the latest version.',
+    }),
+    contents: ContentCountsSchema.openapi({ description: 'What the latest version contains.' }),
+    owner: OwnerSchema.nullable().openapi({ description: 'Account that added the package.' }),
+    featured: z.boolean(),
     installCommand: z.string(),
+    webUrl: z.string().optional().openapi({ description: 'Page of the package on the web site.' }),
+    createdAt: z.string(),
     updatedAt: z.string(),
   })
   .openapi('Package');
@@ -116,7 +184,62 @@ const VersionDetailSchema = VersionSchema.extend({
     z.object({ path: z.string(), size: z.number().int(), sha256: z.string(), hasContent: z.boolean() }),
   ),
   findings: z.array(FindingSchema),
+  readme: z.string().nullable().openapi({
+    description: 'README of the package at this version (Markdown, shown on the site, never installed).',
+  }),
 }).openapi('VersionDetail');
+const PreviewSchema = z
+  .object({
+    name: z.string(),
+    nameAvailable: z.boolean(),
+    listedAs: z.object({ id: z.number().int(), name: z.string() }).nullable().openapi({
+      description: 'The repository is already in the catalog under this entry: publishing reads it again.',
+    }),
+    source: z.string(),
+    description: z.string().nullable(),
+    license: z.string().nullable(),
+    tools: z.array(ToolSchema),
+    nativePlugin: z.boolean(),
+    latestVersion: z.string(),
+    versions: z.array(
+      z.object({
+        version: z.string(),
+        ref: z.string(),
+        scanBlocked: z.boolean(),
+        findingCount: z.number().int(),
+      }),
+    ),
+    scanBlocked: z
+      .boolean()
+      .openapi({ description: 'Every version is blocked: the package would not be published.' }),
+    findings: z.array(FindingSchema).openapi({ description: 'Findings of the most recent version.' }),
+    contents: ContentsSchema,
+    skipped: z.array(z.object({ ref: z.string(), reason: z.string() })),
+  })
+  .openapi('Preview');
+const ReportSchema = z
+  .object({
+    id: z.number().int(),
+    package: z.object({ id: z.number().int(), name: z.string(), status: PackageStatusSchema }),
+    reason: z.enum(['malicious', 'spam', 'broken', 'license', 'other']),
+    details: z.string(),
+    status: z.enum(['open', 'dismissed', 'actioned']),
+    reporter: z.string().nullable(),
+    createdAt: z.string(),
+  })
+  .openapi('Report');
+const RepositorySchema = z
+  .object({
+    fullName: z.string(),
+    description: z.string().nullable(),
+    pushedAt: z.string().nullable(),
+    fork: z.boolean(),
+    isAdmin: z.boolean(),
+    packages: z.array(z.object({ id: z.number().int(), name: z.string() })).openapi({
+      description: 'Packages of this repository already in the catalog.',
+    }),
+  })
+  .openapi('Repository');
 const FileSchema = z
   .object({ path: z.string(), size: z.number().int(), sha256: z.string(), content: z.string().nullable() })
   .openapi('File');
@@ -137,6 +260,8 @@ const json = <T extends z.ZodTypeAny>(schema: T, description: string) => ({
 const errors = {
   400: json(ErrorSchema, 'Invalid request'),
   401: json(ErrorSchema, 'Authentication required'),
+  429: json(ErrorSchema, 'Too many requests'),
+  502: json(ErrorSchema, 'GitHub unavailable'),
   403: json(ErrorSchema, 'Insufficient rights'),
   404: json(ErrorSchema, 'Not found'),
   409: json(ErrorSchema, 'Conflict'),
@@ -157,7 +282,9 @@ const SlugParam = z.object({
     .openapi({ param: { name: 'slug', in: 'path' }, example: 'default' }),
 });
 
-type Env = { Variables: { user: User | null } };
+type Env = { Variables: { user: User | null; tokenHash: string | undefined } };
+type PackageDto = z.infer<typeof PackageSchema>;
+type Contents = z.infer<typeof ContentsSchema>;
 
 /** Builds the HTTP application. All access logic goes through `extensions.accessPolicy`. */
 export function createApp(options: AppOptions): OpenAPIHono<Env> {
@@ -191,9 +318,10 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
   });
   app.notFound((c) => c.json({ error: { code: 'NOT_FOUND', message: 'unknown route' } }, 404));
 
-  // Authentification : fournisseurs premium d'abord, puis jeton porteur local.
+  // Authentication: premium providers first, then the local bearer token.
   app.use('*', async (c, next) => {
     let user: User | null | undefined;
+    c.set('tokenHash', undefined);
     for (const provider of ext.authProviders) {
       user = await provider.authenticate(c.req.raw);
       if (user !== undefined) break;
@@ -202,12 +330,21 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
       const token = bearerToken(c.req.raw);
       user = token ? userFromToken(db, token) : null;
       if (token && !user) throw new HttpError(401, 'TOKEN_INVALID', 'invalid or expired token');
+      if (token) c.set('tokenHash', hashToken(token));
     }
     c.set('user', user);
     await next();
   });
 
-  // --- Aides ---------------------------------------------------------------
+  // --- Helpers -------------------------------------------------------------
+
+  const github = options.github ? new GitHubClient(options.github) : undefined;
+  const githubHost = github ? new URL(github.authorizeUrl).host : undefined;
+  const githubTokens = new GitHubTokenStore();
+  const limits = options.limits ?? {};
+  const attempts = new RateLimiter(limits.attemptsPerHour ?? 30, 60 * 60 * 1000);
+  const reportLimiter = new RateLimiter(limits.reportsPerDay ?? 10, 24 * 60 * 60 * 1000);
+  const webUrl = options.webUrl?.replace(/\/+$/, '');
 
   const audit = (
     c: Context<Env>,
@@ -256,32 +393,179 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
       throw new HttpError(404, 'NOT_FOUND', `catalog "${slug}" not found`);
     return catalog;
   };
+  /** The maintainer who added the package, or an editor of its catalog. */
+  const canManage = (c: Context<Env>, pkg: PackageRow, catalog: CatalogRow): boolean => {
+    const user = c.get('user');
+    if (!user) return false;
+    return pkg.owner_user_id === user.id || allowed(c, 'package.publish', catalog);
+  };
+  const requireManage = (c: Context<Env>, pkg: PackageRow, catalog: CatalogRow, action: string): void => {
+    if (canManage(c, pkg, catalog)) return;
+    audit(c, action, 'denied', pkg.name);
+    if (!c.get('user')) throw new HttpError(401, 'UNAUTHENTICATED', 'authentication required');
+    throw new HttpError(403, 'FORBIDDEN', 'only the maintainer of this package or an editor can do this');
+  };
+  /** A package that is not published is visible only to its maintainer and to editors. */
   const readablePackage = (c: Context<Env>, id: number): { pkg: PackageRow; catalog: CatalogRow } => {
     const pkg = db.prepare('SELECT * FROM packages WHERE id = ?').get(id) as PackageRow | undefined;
     const catalog = pkg ? catalogById(pkg.catalog_id) : undefined;
     if (!pkg || !catalog || !allowed(c, 'package.read', catalog))
-      throw new HttpError(404, 'NOT_FOUND', `paquet ${id} introuvable`);
-    if (pkg.status === 'pending' && !allowed(c, 'package.publish', catalog))
-      throw new HttpError(404, 'NOT_FOUND', `paquet ${id} introuvable`);
+      throw new HttpError(404, 'NOT_FOUND', `package ${id} not found`);
+    if (pkg.status !== 'published' && !canManage(c, pkg, catalog))
+      throw new HttpError(404, 'NOT_FOUND', `package ${id} not found`);
     return { pkg, catalog };
   };
-  const packageDto = (pkg: PackageRow, catalogSlug: string): z.infer<typeof PackageSchema> => {
+  const userDto = (u: User): z.infer<typeof UserSchema> => ({
+    id: u.id,
+    email: u.email,
+    role: u.role,
+    login: u.login ?? null,
+    name: u.name ?? null,
+    avatarUrl: u.avatarUrl ?? null,
+  });
+  const ownerDto = (userId: number | null): z.infer<typeof OwnerSchema> | null => {
+    if (userId === null) return null;
+    const u = db.prepare('SELECT * FROM users WHERE id = ?').get(userId) as UserRow | undefined;
+    return u ? { login: u.github_login, name: u.display_name, avatarUrl: u.avatar_url } : null;
+  };
+  const latestVersionRow = (pkg: PackageRow): VersionRow | undefined =>
+    pkg.latest_version === null
+      ? undefined
+      : (db
+          .prepare('SELECT * FROM package_versions WHERE package_id = ? AND version = ? ORDER BY id DESC')
+          .get(pkg.id, pkg.latest_version) as VersionRow | undefined);
+  const scanOf = (v: VersionRow | undefined): PackageDto['scan'] => {
+    if (!v) return 'clean';
+    if (v.scan_blocked === 1) return 'blocked';
+    const findings = JSON.parse(v.findings) as Array<{ severity: string }>;
+    return findings.some((f) => f.severity !== 'info') ? 'warnings' : 'clean';
+  };
+  const countsOf = (v: VersionRow | undefined): PackageDto['contents'] => {
+    const s = v ? (JSON.parse(v.summary) as Partial<Contents>) : {};
+    return {
+      skills: s.skills?.length ?? 0,
+      agents: s.agents?.length ?? 0,
+      commands: s.commands?.length ?? 0,
+      instructions: s.instructions?.length ?? 0,
+      hooks: s.hooks?.length ?? 0,
+      mcpServers: s.mcpServers?.length ?? 0,
+    };
+  };
+  const packageDto = (pkg: PackageRow, catalogSlug: string): PackageDto => {
     const source = pkg.latest_ref ? `${pkg.source}#${pkg.latest_ref}` : pkg.source;
+    const latest = latestVersionRow(pkg);
     return {
       id: pkg.id,
       catalog: catalogSlug,
       name: pkg.name,
       source,
       repository: pkg.source,
-      description: pkg.description,
+      description: pkg.custom_description ?? pkg.description,
       license: pkg.license,
       tools: JSON.parse(pkg.tools) as Array<z.infer<typeof ToolSchema>>,
       tags: JSON.parse(pkg.tags) as string[],
       nativePlugin: pkg.native_plugin === 1,
       latestVersion: pkg.latest_version,
       status: pkg.status,
+      statusReason: pkg.status_reason,
+      scan: scanOf(latest),
+      contents: countsOf(latest),
+      owner: ownerDto(pkg.owner_user_id),
+      featured: pkg.featured === 1,
       installCommand: `ahub add ${source}`,
+      ...(webUrl ? { webUrl: `${webUrl}/packages/${pkg.id}` } : {}),
+      createdAt: pkg.created_at,
       updatedAt: pkg.updated_at,
+    };
+  };
+  const packageById = (id: number): PackageRow =>
+    db.prepare('SELECT * FROM packages WHERE id = ?').get(id) as PackageRow;
+  /** GitHub errors as HTTP answers. */
+  const viaGitHub = async <T>(fn: () => Promise<T>): Promise<T> => {
+    try {
+      return await fn();
+    } catch (e) {
+      if (!(e instanceof GitHubError)) throw e;
+      if (e.code === 'REPOSITORY_NOT_FOUND') throw new HttpError(422, e.code, e.message);
+      if (e.code === 'GITHUB_OAUTH_FAILED') throw new HttpError(401, e.code, e.message);
+      throw new HttpError(502, e.code, e.message);
+    }
+  };
+  /** GitHub token of the current session, kept in memory for an hour after signing in. */
+  const githubToken = (c: Context<Env>): string => {
+    const token = githubTokens.get(c.get('tokenHash'));
+    if (!token)
+      throw new HttpError(
+        401,
+        'GITHUB_REAUTH_REQUIRED',
+        'sign in with GitHub again to confirm your access to your repositories',
+      );
+    return token;
+  };
+  /** Checks with GitHub that the current user can write to the repository of the source. */
+  const assertMaintainer = async (c: Context<Env>, source: string): Promise<void> => {
+    const user = currentUser(c);
+    if (!github || !user.login) {
+      audit(c, 'package.publish', 'denied', source, { reason: 'no GitHub account' });
+      throw new HttpError(
+        403,
+        'GITHUB_ACCOUNT_REQUIRED',
+        'sign in with GitHub to add the repositories you maintain',
+      );
+    }
+    const { ref } = parseSource(source);
+    if (ref.host !== githubHost || !ref.owner || !ref.repo)
+      throw new HttpError(422, 'SOURCE_NOT_GITHUB', `only ${githubHost} repositories can be added this way`);
+    const repo = await viaGitHub(() => github.repository(githubToken(c), ref.owner!, ref.repo!));
+    if (repo.private)
+      throw new HttpError(422, 'REPOSITORY_PRIVATE', 'a public catalog can only list public repositories');
+    if (!repo.canPush) {
+      audit(c, 'package.publish', 'denied', repo.fullName, { reason: 'not a maintainer' });
+      throw new HttpError(403, 'NOT_MAINTAINER', `you need write access to ${repo.fullName} to add it`);
+    }
+  };
+  const takeAttempt = (c: Context<Env>): void => {
+    if (!attempts.take(`user:${currentUser(c).id}`))
+      throw new HttpError(429, 'RATE_LIMITED', 'too many repository reads; try again in an hour');
+  };
+  const previewDto = (
+    insp: Inspection,
+    name: string,
+    nameAvailable: boolean,
+    listed: PackageRow | undefined,
+    tools?: string[],
+  ) => {
+    const head = insp.versions[0]!;
+    const summary = head.info.summary as unknown as Contents;
+    return {
+      name,
+      nameAvailable,
+      listedAs: listed ? { id: listed.id, name: listed.name } : null,
+      source: insp.source,
+      description: insp.description,
+      license: insp.license,
+      tools: (tools ?? (listed ? (JSON.parse(listed.tools) as string[]) : insp.inferredTools)) as Array<
+        z.infer<typeof ToolSchema>
+      >,
+      nativePlugin: insp.nativePlugin,
+      latestVersion: insp.versions[insp.latestClean ?? 0]!.version,
+      versions: insp.versions.map((v) => ({
+        version: v.version,
+        ref: v.ref,
+        scanBlocked: v.info.blocked,
+        findingCount: v.info.findings.length,
+      })),
+      scanBlocked: insp.latestClean === undefined,
+      findings: head.info.findings as Array<z.infer<typeof FindingSchema>>,
+      contents: {
+        skills: summary.skills,
+        agents: summary.agents,
+        commands: summary.commands,
+        instructions: summary.instructions,
+        hooks: summary.hooks,
+        mcpServers: summary.mcpServers,
+      },
+      skipped: insp.skipped,
     };
   };
   const versionDto = (v: VersionRow): z.infer<typeof VersionSchema> => ({
@@ -310,7 +594,7 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
     return user;
   };
 
-  // --- Divers --------------------------------------------------------------
+  // --- Misc ----------------------------------------------------------------
 
   app.openapi(
     createRoute({
@@ -328,7 +612,7 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
     (c) => c.json({ status: 'ok' as const, version: API_VERSION, edition: ext.edition }, 200),
   );
 
-  // --- Comptes -------------------------------------------------------------
+  // --- Accounts ------------------------------------------------------------
 
   app.openapi(
     createRoute({
@@ -375,10 +659,7 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
         action: 'auth.login',
         outcome: 'success',
       });
-      return c.json(
-        { token: t.token, expiresAt: t.expiresAt, user: { id: row.id, email: row.email, role: row.role } },
-        200,
-      );
+      return c.json({ token: t.token, expiresAt: t.expiresAt, user: userDto(toUser(row)) }, 200);
     },
   );
 
@@ -394,7 +675,10 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
     (c) => {
       currentUser(c);
       const token = bearerToken(c.req.raw);
-      if (token) db.prepare('DELETE FROM tokens WHERE token_hash = ?').run(hashToken(token));
+      if (token) {
+        db.prepare('DELETE FROM tokens WHERE token_hash = ?').run(hashToken(token));
+        githubTokens.delete(hashToken(token));
+      }
       return c.json({ ok: true as const }, 200);
     },
   );
@@ -408,7 +692,7 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
       security,
       responses: { 200: json(UserSchema, 'User'), 401: errors[401] },
     }),
-    (c) => c.json(currentUser(c), 200),
+    (c) => c.json(userDto(currentUser(c)), 200),
   );
 
   app.openapi(
@@ -512,7 +796,11 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
     (c) => {
       require(c, 'user.manage');
       return c.json(
-        { items: db.prepare('SELECT id, email, role FROM users ORDER BY id').all() as User[] },
+        {
+          items: (db.prepare('SELECT * FROM users ORDER BY id').all() as UserRow[]).map((r) =>
+            userDto(toUser(r)),
+          ),
+        },
         200,
       );
     },
@@ -550,11 +838,11 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
         throw new HttpError(409, 'EMAIL_TAKEN', 'an account already exists for this address');
       const user = createUser(db, body.email, body.password, body.role);
       audit(c, 'user.create', 'success', user.email, { role: user.role });
-      return c.json(user, 201);
+      return c.json(userDto(user), 201);
     },
   );
 
-  // --- Catalogues ----------------------------------------------------------
+  // --- Catalogs ------------------------------------------------------------
 
   app.openapi(
     createRoute({
@@ -758,7 +1046,7 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
     },
   );
 
-  // --- Paquets -------------------------------------------------------------
+  // --- Packages ------------------------------------------------------------
 
   app.openapi(
     createRoute({
@@ -777,6 +1065,18 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
             description: 'Keeps only the packages compatible with this tool.',
           }),
           catalog: z.string().optional(),
+          tag: z
+            .string()
+            .max(40)
+            .optional()
+            .openapi({ description: 'Keeps only the packages with this tag.' }),
+          featured: z
+            .enum(['true', 'false'])
+            .optional()
+            .openapi({ description: 'Only the featured packages.' }),
+          sort: z.enum(['relevance', 'updated', 'name']).default('relevance').openapi({
+            description: '`relevance`: best matches first when searching, featured packages first otherwise.',
+          }),
           page: z.coerce.number().int().min(1).default(1),
           pageSize: z.coerce.number().int().min(1).max(100).default(20),
         }),
@@ -795,7 +1095,7 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
       },
     }),
     (c) => {
-      const { q, tool, catalog, page, pageSize } = c.req.valid('query');
+      const { q, tool, catalog, tag, featured, sort, page, pageSize } = c.req.valid('query');
       const catalogs = (db.prepare('SELECT * FROM catalogs').all() as CatalogRow[]).filter(
         (r) => allowed(c, 'package.read', r) && (!catalog || r.slug === catalog),
       );
@@ -808,10 +1108,29 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
       ).filter((r) => {
         if (!slugById.has(r.catalog_id)) return false;
         if (tool && !(JSON.parse(r.tools) as string[]).includes(tool)) return false;
+        if (featured === 'true' && r.featured !== 1) return false;
+        const tags = JSON.parse(r.tags) as string[];
+        if (tag && !tags.some((t) => t.toLowerCase() === tag.toLowerCase())) return false;
         const hay =
-          `${r.name} ${r.description ?? ''} ${(JSON.parse(r.tags) as string[]).join(' ')}`.toLowerCase();
+          `${r.name} ${r.custom_description ?? r.description ?? ''} ${tags.join(' ')}`.toLowerCase();
         return terms.every((t) => hay.includes(t));
       });
+      // Relevance: a word in the name counts most, then in the tags, then in the description.
+      const score = (r: PackageRow): number => {
+        const name = r.name.toLowerCase();
+        const tags = (JSON.parse(r.tags) as string[]).map((t) => t.toLowerCase());
+        let n = r.featured * 2;
+        for (const t of terms) {
+          if (name === t) n += 100;
+          else if (name.includes(t)) n += 20;
+          if (tags.includes(t)) n += 8;
+          n += 1;
+        }
+        return n;
+      };
+      if (sort === 'updated') rows.sort((a, b) => b.updated_at.localeCompare(a.updated_at));
+      else if (sort === 'relevance' && (terms.length > 0 || rows.some((r) => r.featured === 1)))
+        rows.sort((a, b) => score(b) - score(a) || a.name.localeCompare(b.name));
       const items = rows
         .slice((page - 1) * pageSize, page * pageSize)
         .map((r) => packageDto(r, slugById.get(r.catalog_id)!));
@@ -824,9 +1143,9 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
       method: 'post',
       path: '/api/v1/packages',
       tags: ['Packages'],
-      summary: 'Adds a repository to the catalog (editor)',
+      summary: 'Adds a repository to the catalog',
       description:
-        'Reads the tags and the manifests of the repository, indexes the versions and their content, and scans each version. No code from the repository is executed.',
+        'Reads the tags and the manifests of the repository, indexes the versions and their content, and scans each version. No code from the repository is executed. Editors add any repository; other accounts signed in with GitHub add the public GitHub repositories they can write to. A package is published at once when a version passes the security scan. With `dryRun`, nothing is written: the answer shows what would be published.',
       security,
       request: {
         body: {
@@ -855,12 +1174,17 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
                       'Compatible tools, for a package that does not declare them (for example a native plugin of a single tool). Kept when the package is refreshed.',
                     example: ['claude'],
                   }),
+                dryRun: z
+                  .boolean()
+                  .optional()
+                  .openapi({ description: 'Reads and scans without writing anything.' }),
               }),
             },
           },
         },
       },
       responses: {
+        200: json(PreviewSchema, 'Preview (dryRun): nothing written'),
         201: json(
           z.object({
             package: PackageSchema,
@@ -875,48 +1199,89 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
         404: errors[404],
         409: errors[409],
         422: errors[422],
+        429: errors[429],
+        502: errors[502],
       },
     }),
     async (c) => {
       const body = c.req.valid('json');
       const catalog = readableCatalog(c, body.catalog);
-      require(c, 'package.publish', catalog);
       const user = currentUser(c);
-      const result = await indexPackage(
-        db,
-        catalog.id,
-        body.source,
-        {
-          ...(body.name ? { name: body.name } : {}),
-          ...(body.tags ? { tags: body.tags } : {}),
-          ...(body.tools ? { tools: body.tools } : {}),
-        },
-        options.indexer,
-      );
+      const editor = allowed(c, 'package.publish', catalog);
+      if (!editor) {
+        require(c, 'package.submit', catalog);
+        takeAttempt(c);
+        await assertMaintainer(c, body.source);
+      }
+      const insp = await inspectSource(body.source, options.indexer);
+      // The same repository is listed once per catalog: adding it again reads it again.
+      const listed = db
+        .prepare('SELECT * FROM packages WHERE catalog_id = ? AND source = ?')
+        .get(catalog.id, insp.source) as PackageRow | undefined;
+      if (listed && body.name && body.name !== listed.name)
+        throw new HttpError(
+          409,
+          'ALREADY_LISTED',
+          `this repository is already in the catalog as "${listed.name}"`,
+        );
+      const name = listed?.name ?? body.name ?? insp.name;
+      const existing =
+        listed ??
+        (db.prepare('SELECT * FROM packages WHERE catalog_id = ? AND name = ?').get(catalog.id, name) as
+          PackageRow | undefined);
+      const sameSource = existing?.source === insp.source;
+      if (body.dryRun)
+        return c.json(
+          previewDto(
+            insp,
+            name,
+            !existing || (sameSource && canManage(c, existing, catalog)),
+            listed,
+            body.tools,
+          ),
+          200,
+        );
+      if (existing && sameSource && !canManage(c, existing, catalog))
+        throw new HttpError(409, 'ALREADY_LISTED', `"${name}" is already in this catalog`);
+      if (!editor && !existing) {
+        const since = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
+        const added = (
+          db
+            .prepare('SELECT COUNT(*) AS n FROM packages WHERE owner_user_id = ? AND created_at > ?')
+            .get(user.id, since) as { n: number }
+        ).n;
+        if (added >= (limits.submissionsPerDay ?? 20))
+          throw new HttpError(429, 'RATE_LIMITED', 'daily limit of new packages reached; try again tomorrow');
+      }
       const review = await ext.publishGate.review({
         catalog: { id: catalog.id, slug: catalog.slug, visibility: catalog.visibility },
-        packageName: result.name,
+        packageName: name,
         source: body.source,
         actor: user,
-        scanBlocked: result.scanBlocked,
+        scanBlocked: insp.latestClean === undefined,
       });
       if (review.decision === 'reject') {
-        db.prepare('DELETE FROM packages WHERE id = ?').run(result.packageId);
-        audit(c, 'package.publish', 'denied', result.name, { reason: review.reason });
+        audit(c, 'package.publish', 'denied', name, { reason: review.reason });
         throw new HttpError(422, 'PUBLICATION_REJECTED', review.reason ?? 'publication refused');
       }
-      db.prepare('UPDATE packages SET status = ? WHERE id = ?').run(
-        review.decision === 'pending' ? 'pending' : 'published',
-        result.packageId,
-      );
+      const result = writeIndex(db, catalog.id, insp, {
+        name,
+        ...(body.tags ? { tags: body.tags } : {}),
+        ...(body.tools ? { tools: body.tools } : {}),
+        status: review.decision === 'pending' ? 'pending' : 'published',
+        ownerUserId: user.id,
+      });
       audit(c, 'package.publish', 'success', result.name, {
         catalog: catalog.slug,
         versions: result.versions,
-        status: review.decision,
+        status: result.status,
       });
-      const pkg = db.prepare('SELECT * FROM packages WHERE id = ?').get(result.packageId) as PackageRow;
       return c.json(
-        { package: packageDto(pkg, catalog.slug), versions: result.versions, skipped: result.skipped },
+        {
+          package: packageDto(packageById(result.packageId), catalog.slug),
+          versions: result.versions,
+          skipped: result.skipped,
+        },
         201,
       );
     },
@@ -942,7 +1307,8 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
       method: 'post',
       path: '/api/v1/packages/{id}/refresh',
       tags: ['Packages'],
-      summary: 'Reads the repository of a package again (editor)',
+      summary: 'Reads the repository of a package again (maintainer or editor)',
+      description: 'New version tags are also picked up automatically every few hours.',
       security,
       request: { params: IdParam },
       responses: {
@@ -951,11 +1317,13 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
         403: errors[403],
         404: errors[404],
         422: errors[422],
+        429: errors[429],
       },
     }),
     async (c) => {
       const { pkg, catalog } = readablePackage(c, c.req.valid('param').id);
-      require(c, 'package.publish', catalog);
+      requireManage(c, pkg, catalog, 'package.refresh');
+      if (!allowed(c, 'package.publish', catalog)) takeAttempt(c);
       const result = await indexPackage(db, catalog.id, pkg.source, { name: pkg.name }, options.indexer);
       audit(c, 'package.refresh', 'success', pkg.name, { versions: result.versions });
       return c.json(
@@ -976,7 +1344,7 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
       method: 'delete',
       path: '/api/v1/packages/{id}',
       tags: ['Packages'],
-      summary: 'Removes a package from the catalog (admin)',
+      summary: 'Deletes a package from the catalog (its maintainer or an administrator)',
       security,
       request: { params: IdParam },
       responses: {
@@ -988,7 +1356,8 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
     }),
     (c) => {
       const { pkg, catalog } = readablePackage(c, c.req.valid('param').id);
-      require(c, 'package.delete', catalog);
+      if (pkg.owner_user_id !== c.get('user')?.id || pkg.status === 'removed')
+        require(c, 'package.delete', catalog);
       db.prepare('DELETE FROM packages WHERE id = ?').run(pkg.id);
       audit(c, 'package.delete', 'success', pkg.name, { catalog: catalog.slug });
       return c.json({ ok: true as const }, 200);
@@ -1062,6 +1431,7 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
             hasContent: f.content !== null,
           })),
           findings: JSON.parse(v.findings) as Array<z.infer<typeof FindingSchema>>,
+          readme: v.readme,
         },
         200,
       );
@@ -1083,12 +1453,18 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
           }),
         }),
       },
-      responses: { 200: json(FileSchema, 'File'), 404: errors[404] },
+      responses: { 200: json(FileSchema, 'File'), 403: errors[403], 404: errors[404] },
     }),
     (c) => {
       const { id, version } = c.req.valid('param');
-      const { pkg } = readablePackage(c, id);
+      const { pkg, catalog } = readablePackage(c, id);
       const v = versionRow(pkg.id, version);
+      if (v.scan_blocked === 1 && !canManage(c, pkg, catalog))
+        throw new HttpError(
+          403,
+          'SCAN_BLOCKED',
+          'the files of a version blocked by the security scan are shown only to its maintainers',
+        );
       const f = db
         .prepare('SELECT * FROM package_files WHERE version_id = ? AND path = ?')
         .get(v.id, c.req.valid('query').path) as FileRow | undefined;
@@ -1097,10 +1473,443 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
     },
   );
 
+  // --- Sign-in with GitHub ---------------------------------------------------
+
+  app.openapi(
+    createRoute({
+      method: 'get',
+      path: '/api/v1/auth/providers',
+      tags: ['Accounts'],
+      summary: 'Available sign-in methods',
+      responses: {
+        200: json(
+          z.object({
+            github: z.object({ clientId: z.string(), authorizeUrl: z.string() }).nullable(),
+            password: z.boolean(),
+          }),
+          'Sign-in methods',
+        ),
+      },
+    }),
+    (c) =>
+      c.json(
+        {
+          github: github ? { clientId: github.options.clientId, authorizeUrl: github.authorizeUrl } : null,
+          password: true,
+        },
+        200,
+      ),
+  );
+
+  app.openapi(
+    createRoute({
+      method: 'post',
+      path: '/api/v1/auth/github',
+      tags: ['Accounts'],
+      summary: 'Opens a session with GitHub',
+      description:
+        'Takes the code that GitHub sent back to the site after the user agreed, creates the account on first sign-in and opens a session. No GitHub scope is requested: only public data is read. The GitHub token is kept in memory for one hour to check repository access, never stored.',
+      request: {
+        body: {
+          required: true,
+          content: {
+            'application/json': {
+              schema: z.object({ code: z.string().min(1).max(200), redirectUri: z.string().url() }),
+            },
+          },
+        },
+      },
+      responses: {
+        200: json(
+          z.object({ token: z.string(), expiresAt: z.string().nullable(), user: UserSchema }),
+          'Session opened',
+        ),
+        400: errors[400],
+        401: errors[401],
+        404: errors[404],
+        502: errors[502],
+      },
+    }),
+    async (c) => {
+      if (!github)
+        throw new HttpError(404, 'NOT_FOUND', 'sign-in with GitHub is not configured on this server');
+      const { code, redirectUri } = c.req.valid('json');
+      const ghToken = await viaGitHub(() => github.exchangeCode(code, redirectUri));
+      const profile = await viaGitHub(() => github.profile(ghToken));
+      const user = upsertGitHubUser(db, profile, github.isAdmin(profile.login));
+      const t = issueToken(db, user.id, 'session', 'github');
+      githubTokens.set(hashToken(t.token), ghToken);
+      void ext.auditSink.record({
+        at: new Date().toISOString(),
+        actor: user.email,
+        action: 'auth.github',
+        outcome: 'success',
+        details: { login: profile.login, role: user.role },
+      });
+      return c.json({ token: t.token, expiresAt: t.expiresAt, user: userDto(user) }, 200);
+    },
+  );
+
+  app.openapi(
+    createRoute({
+      method: 'get',
+      path: '/api/v1/me/github/repositories',
+      tags: ['Accounts'],
+      summary: 'Public GitHub repositories the current user can write to',
+      description: 'To pick a repository to add. Needs a sign-in with GitHub during the last hour.',
+      security,
+      responses: {
+        200: json(z.object({ items: z.array(RepositorySchema) }), 'Repositories'),
+        401: errors[401],
+        403: errors[403],
+        502: errors[502],
+      },
+    }),
+    async (c) => {
+      const user = currentUser(c);
+      if (!github || !user.login)
+        throw new HttpError(403, 'GITHUB_ACCOUNT_REQUIRED', 'sign in with GitHub to list your repositories');
+      const repos = await viaGitHub(() => github.writableRepositories(githubToken(c)));
+      const listed = new Map<string, Array<{ id: number; name: string }>>();
+      for (const p of db.prepare('SELECT id, name, source FROM packages').all() as PackageRow[]) {
+        try {
+          const key = parseSource(p.source).ref.repoUrl?.toLowerCase();
+          if (key) listed.set(key, [...(listed.get(key) ?? []), { id: p.id, name: p.name }]);
+        } catch {
+          // a source that no longer parses is simply not matched
+        }
+      }
+      return c.json(
+        {
+          items: repos.map((r) => ({
+            fullName: r.fullName,
+            description: r.description,
+            pushedAt: r.pushedAt,
+            fork: r.fork,
+            isAdmin: r.isAdmin,
+            packages: listed.get(`${githubHost}/${r.fullName}`.toLowerCase()) ?? [],
+          })),
+        },
+        200,
+      );
+    },
+  );
+
+  app.openapi(
+    createRoute({
+      method: 'get',
+      path: '/api/v1/me/packages',
+      tags: ['Accounts'],
+      summary: 'Packages added by the current user, whatever their status',
+      security,
+      responses: { 200: json(z.object({ items: z.array(PackageSchema) }), 'Packages'), 401: errors[401] },
+    }),
+    (c) => {
+      const rows = db
+        .prepare('SELECT * FROM packages WHERE owner_user_id = ? ORDER BY updated_at DESC, id DESC')
+        .all(currentUser(c).id) as PackageRow[];
+      return c.json({ items: rows.map((r) => packageDto(r, catalogById(r.catalog_id).slug)) }, 200);
+    },
+  );
+
+  // --- Tags, edition, moderation ----------------------------------------------
+
+  app.openapi(
+    createRoute({
+      method: 'get',
+      path: '/api/v1/tags',
+      tags: ['Packages'],
+      summary: 'Most used tags of the published packages',
+      request: { query: z.object({ catalog: z.string().optional() }) },
+      responses: {
+        200: json(
+          z.object({ items: z.array(z.object({ tag: z.string(), count: z.number().int() })) }),
+          'Tags',
+        ),
+      },
+    }),
+    (c) => {
+      const { catalog } = c.req.valid('query');
+      const ids = new Set(
+        (db.prepare('SELECT * FROM catalogs').all() as CatalogRow[])
+          .filter((r) => allowed(c, 'package.read', r) && (!catalog || r.slug === catalog))
+          .map((r) => r.id),
+      );
+      const counts = new Map<string, number>();
+      for (const r of db
+        .prepare("SELECT catalog_id, tags FROM packages WHERE status = 'published'")
+        .all() as PackageRow[]) {
+        if (!ids.has(r.catalog_id)) continue;
+        for (const t of new Set((JSON.parse(r.tags) as string[]).map((x) => x.toLowerCase())))
+          counts.set(t, (counts.get(t) ?? 0) + 1);
+      }
+      const items = [...counts]
+        .map(([tag, count]) => ({ tag, count }))
+        .sort((a, b) => b.count - a.count || a.tag.localeCompare(b.tag))
+        .slice(0, 50);
+      return c.json({ items }, 200);
+    },
+  );
+
+  app.openapi(
+    createRoute({
+      method: 'patch',
+      path: '/api/v1/packages/{id}',
+      tags: ['Packages'],
+      summary: 'Edits the catalog entry of a package (maintainer or editor)',
+      description:
+        'The description, tags and tools set here are kept when the package is refreshed. `null` goes back to what the package declares. Only catalog administrators set `featured`.',
+      security,
+      request: {
+        params: IdParam,
+        body: {
+          required: true,
+          content: {
+            'application/json': {
+              schema: z.object({
+                description: z.string().min(1).max(300).nullable().optional(),
+                tags: z.array(z.string().min(1).max(40)).max(20).optional(),
+                tools: z.array(ToolSchema).min(1).max(4).nullable().optional(),
+                featured: z.boolean().optional(),
+              }),
+            },
+          },
+        },
+      },
+      responses: {
+        200: json(PackageSchema, 'Package updated'),
+        400: errors[400],
+        401: errors[401],
+        403: errors[403],
+        404: errors[404],
+      },
+    }),
+    (c) => {
+      const { pkg, catalog } = readablePackage(c, c.req.valid('param').id);
+      requireManage(c, pkg, catalog, 'package.edit');
+      const body = c.req.valid('json');
+      if (body.featured !== undefined) require(c, 'catalog.manage', catalog);
+      const sets: string[] = [];
+      const values: Record<string, unknown> = { id: pkg.id, now: new Date().toISOString() };
+      if (body.description !== undefined) {
+        sets.push('custom_description = @description');
+        values.description = body.description;
+      }
+      if (body.tags !== undefined) {
+        sets.push('tags = @tags');
+        values.tags = JSON.stringify([...new Set(body.tags.map((t) => t.trim()))]);
+      }
+      if (body.tools !== undefined) {
+        const latest = latestVersionRow(pkg);
+        const inferred = latest
+          ? toolsFromSummary(JSON.parse(latest.summary) as { declaredTargets?: string[] })
+          : [];
+        sets.push('declared_tools = @declared', 'tools = @tools');
+        values.declared = body.tools ? JSON.stringify(body.tools) : null;
+        values.tools = JSON.stringify(body.tools ?? inferred);
+      }
+      if (body.featured !== undefined) {
+        sets.push('featured = @featured');
+        values.featured = body.featured ? 1 : 0;
+      }
+      if (sets.length > 0)
+        db.prepare(`UPDATE packages SET ${sets.join(', ')}, updated_at = @now WHERE id = @id`).run(values);
+      audit(c, 'package.edit', 'success', pkg.name, { fields: Object.keys(body) });
+      return c.json(packageDto(packageById(pkg.id), catalog.slug), 200);
+    },
+  );
+
+  app.openapi(
+    createRoute({
+      method: 'post',
+      path: '/api/v1/packages/{id}/remove',
+      tags: ['Moderation'],
+      summary: 'Takes a package down (administrator)',
+      description:
+        'The package disappears from the catalog; its maintainer still sees it, with the reason. Open reports about it are closed.',
+      security,
+      request: {
+        params: IdParam,
+        body: {
+          required: true,
+          content: { 'application/json': { schema: z.object({ reason: z.string().min(1).max(500) }) } },
+        },
+      },
+      responses: {
+        200: json(PackageSchema, 'Package removed'),
+        400: errors[400],
+        401: errors[401],
+        403: errors[403],
+        404: errors[404],
+      },
+    }),
+    (c) => {
+      const { pkg, catalog } = readablePackage(c, c.req.valid('param').id);
+      require(c, 'package.delete', catalog);
+      const { reason } = c.req.valid('json');
+      const now = new Date().toISOString();
+      db.transaction(() => {
+        db.prepare(
+          "UPDATE packages SET status = 'removed', status_reason = ?, updated_at = ? WHERE id = ?",
+        ).run(reason, now, pkg.id);
+        db.prepare(
+          "UPDATE reports SET status = 'actioned', closed_at = ? WHERE package_id = ? AND status = 'open'",
+        ).run(now, pkg.id);
+      })();
+      audit(c, 'package.remove', 'success', pkg.name, { reason });
+      return c.json(packageDto(packageById(pkg.id), catalog.slug), 200);
+    },
+  );
+
+  app.openapi(
+    createRoute({
+      method: 'post',
+      path: '/api/v1/packages/{id}/restore',
+      tags: ['Moderation'],
+      summary: 'Puts a removed package back (administrator)',
+      security,
+      request: { params: IdParam },
+      responses: {
+        200: json(PackageSchema, 'Package restored'),
+        401: errors[401],
+        403: errors[403],
+        404: errors[404],
+      },
+    }),
+    (c) => {
+      const { pkg, catalog } = readablePackage(c, c.req.valid('param').id);
+      require(c, 'package.delete', catalog);
+      const blocked = scanOf(latestVersionRow(pkg)) === 'blocked';
+      db.prepare('UPDATE packages SET status = ?, status_reason = ?, updated_at = ? WHERE id = ?').run(
+        blocked ? 'blocked' : 'published',
+        blocked ? 'the security scan blocks every indexed version' : null,
+        new Date().toISOString(),
+        pkg.id,
+      );
+      audit(c, 'package.restore', 'success', pkg.name);
+      return c.json(packageDto(packageById(pkg.id), catalog.slug), 200);
+    },
+  );
+
+  const reportDto = (r: ReportRow): z.infer<typeof ReportSchema> => {
+    const pkg = packageById(r.package_id);
+    const reporter =
+      r.user_id === null
+        ? undefined
+        : (db.prepare('SELECT * FROM users WHERE id = ?').get(r.user_id) as UserRow | undefined);
+    return {
+      id: r.id,
+      package: { id: pkg.id, name: pkg.name, status: pkg.status },
+      reason: r.reason as z.infer<typeof ReportSchema>['reason'],
+      details: r.details,
+      status: r.status,
+      reporter: reporter ? (reporter.github_login ?? reporter.email) : null,
+      createdAt: r.created_at,
+    };
+  };
+
+  app.openapi(
+    createRoute({
+      method: 'post',
+      path: '/api/v1/packages/{id}/reports',
+      tags: ['Moderation'],
+      summary: 'Reports a package to the moderators (signed in)',
+      security,
+      request: {
+        params: IdParam,
+        body: {
+          required: true,
+          content: {
+            'application/json': {
+              schema: z.object({
+                reason: z.enum(['malicious', 'spam', 'broken', 'license', 'other']),
+                details: z.string().max(2000).default(''),
+              }),
+            },
+          },
+        },
+      },
+      responses: {
+        201: json(z.object({ id: z.number().int() }), 'Report recorded'),
+        400: errors[400],
+        401: errors[401],
+        404: errors[404],
+        429: errors[429],
+      },
+    }),
+    (c) => {
+      const user = currentUser(c);
+      const { pkg } = readablePackage(c, c.req.valid('param').id);
+      if (!reportLimiter.take(`user:${user.id}`))
+        throw new HttpError(429, 'RATE_LIMITED', 'too many reports today; try again tomorrow');
+      const body = c.req.valid('json');
+      const info = db
+        .prepare(
+          'INSERT INTO reports (package_id, user_id, reason, details, created_at) VALUES (?, ?, ?, ?, ?)',
+        )
+        .run(pkg.id, user.id, body.reason, body.details.trim(), new Date().toISOString());
+      audit(c, 'package.report', 'success', pkg.name, { reason: body.reason });
+      return c.json({ id: Number(info.lastInsertRowid) }, 201);
+    },
+  );
+
+  app.openapi(
+    createRoute({
+      method: 'get',
+      path: '/api/v1/reports',
+      tags: ['Moderation'],
+      summary: 'Reports to review (administrator)',
+      security,
+      request: { query: z.object({ status: z.enum(['open', 'all']).default('open') }) },
+      responses: {
+        200: json(z.object({ items: z.array(ReportSchema) }), 'Reports'),
+        401: errors[401],
+        403: errors[403],
+      },
+    }),
+    (c) => {
+      require(c, 'report.review');
+      const rows = (
+        c.req.valid('query').status === 'all'
+          ? db.prepare('SELECT * FROM reports ORDER BY id DESC LIMIT 500').all()
+          : db.prepare("SELECT * FROM reports WHERE status = 'open' ORDER BY id").all()
+      ) as ReportRow[];
+      return c.json({ items: rows.map(reportDto) }, 200);
+    },
+  );
+
+  app.openapi(
+    createRoute({
+      method: 'post',
+      path: '/api/v1/reports/{id}/dismiss',
+      tags: ['Moderation'],
+      summary: 'Closes a report without action (administrator)',
+      security,
+      request: { params: IdParam },
+      responses: {
+        200: json(ReportSchema, 'Report closed'),
+        401: errors[401],
+        403: errors[403],
+        404: errors[404],
+      },
+    }),
+    (c) => {
+      require(c, 'report.review');
+      const id = c.req.valid('param').id;
+      const info = db
+        .prepare("UPDATE reports SET status = 'dismissed', closed_at = ? WHERE id = ?")
+        .run(new Date().toISOString(), id);
+      if (info.changes === 0) throw new HttpError(404, 'NOT_FOUND', 'report not found');
+      audit(c, 'report.dismiss', 'success', String(id));
+      return c.json(reportDto(db.prepare('SELECT * FROM reports WHERE id = ?').get(id) as ReportRow), 200);
+    },
+  );
+
   app.openAPIRegistry.registerComponent('securitySchemes', 'bearerAuth', {
     type: 'http',
     scheme: 'bearer',
-    description: 'Session token (`POST /api/v1/auth/login`) or API token (`POST /api/v1/tokens`).',
+    description:
+      'Session token (`POST /api/v1/auth/login` or `POST /api/v1/auth/github`) or API token (`POST /api/v1/tokens`).',
   });
   app.doc31('/api/v1/openapi.json', openApiConfig(options.publicUrl));
   for (const p of ext.provisioning) p.mount(app);

@@ -53,16 +53,88 @@ export function issueToken(
   return { id: Number(info.lastInsertRowid), token, expiresAt };
 }
 
+/** The user as the access policy and the API see it. */
+export function toUser(
+  row: Pick<UserRow, 'id' | 'email' | 'role' | 'github_login' | 'display_name' | 'avatar_url'>,
+): User {
+  return {
+    id: row.id,
+    email: row.email,
+    role: row.role,
+    ...(row.github_login ? { login: row.github_login } : {}),
+    ...(row.display_name ? { name: row.display_name } : {}),
+    ...(row.avatar_url ? { avatarUrl: row.avatar_url } : {}),
+  };
+}
+
 export function userFromToken(db: Db, token: string, now = new Date()): User | null {
   const row = db
     .prepare(
-      `SELECT u.id, u.email, u.role, t.expires_at FROM tokens t JOIN users u ON u.id = t.user_id WHERE t.token_hash = ?`,
+      `SELECT u.id, u.email, u.role, u.github_login, u.display_name, u.avatar_url, t.expires_at
+       FROM tokens t JOIN users u ON u.id = t.user_id WHERE t.token_hash = ?`,
     )
     .get(hashToken(token)) as
-    (Pick<UserRow, 'id' | 'email' | 'role'> & { expires_at: string | null }) | undefined;
+    | (Pick<UserRow, 'id' | 'email' | 'role' | 'github_login' | 'display_name' | 'avatar_url'> & {
+        expires_at: string | null;
+      })
+    | undefined;
   if (!row) return null;
   if (row.expires_at && new Date(row.expires_at).getTime() <= now.getTime()) return null;
-  return { id: row.id, email: row.email, role: row.role };
+  return toUser(row);
+}
+
+/** Marks an account that has no password: `verifyPassword` always refuses it. */
+export const NO_PASSWORD = '!github';
+
+/**
+ * Creates or updates the account of a GitHub user. Its address is the GitHub no-reply address,
+ * so Agenteca stores no personal address. The administrator role of GitHub accounts follows the
+ * configuration only: it is given to the listed logins and taken back from the others.
+ */
+export function upsertGitHubUser(
+  db: Db,
+  profile: { id: number; login: string; name: string | null; avatarUrl: string | null },
+  admin: boolean,
+): User {
+  const existing = db.prepare('SELECT * FROM users WHERE github_id = ?').get(profile.id) as
+    UserRow | undefined;
+  const role: Role = admin ? 'admin' : existing && existing.role !== 'admin' ? existing.role : 'reader';
+  if (existing) {
+    db.prepare(
+      'UPDATE users SET github_login = ?, display_name = ?, avatar_url = ?, role = ? WHERE id = ?',
+    ).run(profile.login, profile.name, profile.avatarUrl, role, existing.id);
+    return toUser({
+      ...existing,
+      github_login: profile.login,
+      display_name: profile.name,
+      avatar_url: profile.avatarUrl,
+      role,
+    });
+  }
+  const email = `${profile.id}+${profile.login}@users.noreply.github.com`;
+  const info = db
+    .prepare(
+      `INSERT INTO users (email, password_hash, role, created_at, github_id, github_login, display_name, avatar_url)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    )
+    .run(
+      email,
+      NO_PASSWORD,
+      role,
+      new Date().toISOString(),
+      profile.id,
+      profile.login,
+      profile.name,
+      profile.avatarUrl,
+    );
+  return toUser({
+    id: Number(info.lastInsertRowid),
+    email,
+    role,
+    github_login: profile.login,
+    display_name: profile.name,
+    avatar_url: profile.avatarUrl,
+  });
 }
 
 export function bearerToken(request: Request): string | undefined {

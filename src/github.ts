@@ -1,0 +1,217 @@
+/**
+ * Sign-in with GitHub (OAuth App, no scope requested: only public data is read) and the checks
+ * that rely on it. The GitHub token of a user is kept in memory only, tied to their session, for
+ * at most one hour; it is never written to the database.
+ */
+
+export interface GitHubOptions {
+  clientId: string;
+  clientSecret: string;
+  /** GitHub logins that get the administrator role (compared without case). */
+  adminLogins?: string[];
+  /** Injected in tests. */
+  fetch?: typeof fetch;
+  /** `https://github.com` and `https://api.github.com` by default (GitHub Enterprise Server otherwise). */
+  webUrl?: string;
+  apiUrl?: string;
+}
+
+export interface GitHubProfile {
+  id: number;
+  login: string;
+  name: string | null;
+  avatarUrl: string | null;
+}
+
+export interface GitHubRepo {
+  fullName: string;
+  description: string | null;
+  private: boolean;
+  fork: boolean;
+  pushedAt: string | null;
+  canPush: boolean;
+  isAdmin: boolean;
+}
+
+export class GitHubError extends Error {
+  constructor(
+    readonly code: 'GITHUB_OAUTH_FAILED' | 'GITHUB_UNAVAILABLE' | 'REPOSITORY_NOT_FOUND',
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+export const GITHUB_TOKEN_TTL_MS = 60 * 60 * 1000;
+
+export class GitHubClient {
+  private readonly fetch: typeof fetch;
+  private readonly webUrl: string;
+  private readonly apiUrl: string;
+
+  constructor(readonly options: GitHubOptions) {
+    this.fetch = options.fetch ?? fetch;
+    this.webUrl = (options.webUrl ?? 'https://github.com').replace(/\/+$/, '');
+    this.apiUrl = (options.apiUrl ?? 'https://api.github.com').replace(/\/+$/, '');
+  }
+
+  /** Address of the GitHub authorization page, for the site. */
+  get authorizeUrl(): string {
+    return `${this.webUrl}/login/oauth/authorize`;
+  }
+
+  isAdmin(login: string): boolean {
+    return (this.options.adminLogins ?? []).some((a) => a.toLowerCase() === login.toLowerCase());
+  }
+
+  /** Exchanges the code received on the callback page for an access token. */
+  async exchangeCode(code: string, redirectUri: string): Promise<string> {
+    let res: Response;
+    try {
+      res = await this.fetch(`${this.webUrl}/login/oauth/access_token`, {
+        method: 'POST',
+        headers: { accept: 'application/json', 'content-type': 'application/json' },
+        body: JSON.stringify({
+          client_id: this.options.clientId,
+          client_secret: this.options.clientSecret,
+          code,
+          redirect_uri: redirectUri,
+        }),
+      });
+    } catch (e) {
+      throw new GitHubError('GITHUB_UNAVAILABLE', `GitHub unreachable: ${(e as Error).message}`);
+    }
+    const body = (await res.json().catch(() => ({}))) as { access_token?: string; error?: string };
+    if (!res.ok || !body.access_token)
+      throw new GitHubError(
+        'GITHUB_OAUTH_FAILED',
+        `GitHub refused the sign-in (${body.error ?? res.status})`,
+      );
+    return body.access_token;
+  }
+
+  private async api<T>(token: string, path: string): Promise<{ status: number; body: T }> {
+    let res: Response;
+    try {
+      res = await this.fetch(`${this.apiUrl}${path}`, {
+        headers: {
+          accept: 'application/vnd.github+json',
+          authorization: `Bearer ${token}`,
+          'x-github-api-version': '2022-11-28',
+          'user-agent': 'agenteca-server',
+        },
+      });
+    } catch (e) {
+      throw new GitHubError('GITHUB_UNAVAILABLE', `GitHub unreachable: ${(e as Error).message}`);
+    }
+    if (res.status >= 500) throw new GitHubError('GITHUB_UNAVAILABLE', `GitHub answered ${res.status}`);
+    return { status: res.status, body: (await res.json().catch(() => ({}))) as T };
+  }
+
+  async profile(token: string): Promise<GitHubProfile> {
+    const { status, body } = await this.api<{
+      id?: number;
+      login?: string;
+      name?: string | null;
+      avatar_url?: string | null;
+    }>(token, '/user');
+    if (status !== 200 || typeof body.id !== 'number' || typeof body.login !== 'string')
+      throw new GitHubError('GITHUB_OAUTH_FAILED', `cannot read the GitHub profile (${status})`);
+    return { id: body.id, login: body.login, name: body.name ?? null, avatarUrl: body.avatar_url ?? null };
+  }
+
+  private static repo(r: RawRepo): GitHubRepo {
+    return {
+      fullName: r.full_name,
+      description: r.description ?? null,
+      private: r.private === true,
+      fork: r.fork === true,
+      pushedAt: r.pushed_at ?? null,
+      canPush:
+        r.permissions?.push === true || r.permissions?.maintain === true || r.permissions?.admin === true,
+      isAdmin: r.permissions?.admin === true,
+    };
+  }
+
+  /** A repository as the user sees it, with their permissions on it. */
+  async repository(token: string, owner: string, repo: string): Promise<GitHubRepo> {
+    const { status, body } = await this.api<RawRepo>(
+      token,
+      `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`,
+    );
+    if (status === 404 || status === 403 || status === 401)
+      throw new GitHubError('REPOSITORY_NOT_FOUND', `repository ${owner}/${repo} not found on GitHub`);
+    return GitHubClient.repo(body);
+  }
+
+  /** Public repositories the user can write to, most recently pushed first. */
+  async writableRepositories(token: string): Promise<GitHubRepo[]> {
+    const { status, body } = await this.api<RawRepo[]>(
+      token,
+      '/user/repos?per_page=100&sort=pushed&affiliation=owner,collaborator,organization_member',
+    );
+    if (status !== 200 || !Array.isArray(body))
+      throw new GitHubError('GITHUB_UNAVAILABLE', `cannot list the repositories (${status})`);
+    return body.map(GitHubClient.repo).filter((r) => !r.private && r.canPush);
+  }
+}
+
+interface RawRepo {
+  full_name: string;
+  description?: string | null;
+  private?: boolean;
+  fork?: boolean;
+  pushed_at?: string | null;
+  permissions?: { admin?: boolean; maintain?: boolean; push?: boolean };
+}
+
+/** GitHub tokens of the open sessions, in memory only. */
+export class GitHubTokenStore {
+  private readonly tokens = new Map<string, { token: string; expiresAt: number }>();
+
+  set(sessionHash: string, token: string, now = Date.now()): void {
+    this.prune(now);
+    this.tokens.set(sessionHash, { token, expiresAt: now + GITHUB_TOKEN_TTL_MS });
+  }
+
+  get(sessionHash: string | undefined, now = Date.now()): string | undefined {
+    if (!sessionHash) return undefined;
+    const entry = this.tokens.get(sessionHash);
+    if (!entry) return undefined;
+    if (entry.expiresAt <= now) {
+      this.tokens.delete(sessionHash);
+      return undefined;
+    }
+    return entry.token;
+  }
+
+  delete(sessionHash: string): void {
+    this.tokens.delete(sessionHash);
+  }
+
+  private prune(now: number): void {
+    for (const [k, v] of this.tokens) if (v.expiresAt <= now) this.tokens.delete(k);
+  }
+}
+
+/** Counts actions per key over a sliding window (in memory: it only slows down abuse). */
+export class RateLimiter {
+  private readonly hits = new Map<string, number[]>();
+
+  constructor(
+    private readonly limit: number,
+    private readonly windowMs: number,
+  ) {}
+
+  /** Records an attempt; false when the limit is reached (the attempt is then not counted). */
+  take(key: string, now = Date.now()): boolean {
+    const recent = (this.hits.get(key) ?? []).filter((t) => t > now - this.windowMs);
+    if (recent.length >= this.limit) {
+      this.hits.set(key, recent);
+      return false;
+    }
+    recent.push(now);
+    this.hits.set(key, recent);
+    return true;
+  }
+}

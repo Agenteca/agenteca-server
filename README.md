@@ -43,6 +43,10 @@ On first start, the server creates an administrator account. Without `AGENTECA_A
 | `AGENTECA_PUBLIC_URL` | `http://localhost:8080` | Public address, used in the OpenAPI document |
 | `AGENTECA_ADMIN_EMAIL`, `AGENTECA_ADMIN_PASSWORD` | `admin@localhost`, generated | First administrator |
 | `AGENTECA_EE_MODULE` | `@agenteca/ee` | Premium module to load if it is installed |
+| `AGENTECA_WEB_URL` | none | Address of the web site; package objects then carry a `webUrl` link |
+| `AGENTECA_GITHUB_CLIENT_ID`, `AGENTECA_GITHUB_CLIENT_SECRET` | none | GitHub OAuth App for sign-in with GitHub (both or neither) |
+| `AGENTECA_ADMIN_GITHUB` | none | Comma-separated GitHub logins that get the administrator role |
+| `AGENTECA_REFRESH_HOURS` | `6` | How often every package is read again for new tags; `0` turns it off |
 
 Put the server behind a TLS proxy: it does not handle HTTPS itself, and tokens travel in the `Authorization` header.
 
@@ -80,9 +84,21 @@ On the CLI side, a server is added as a registry:
 ahub registry add https://catalog.example.org
 ```
 
+## Sign-in with GitHub
+
+With a GitHub OAuth App configured, anyone can sign in with GitHub. The app requests **no scope**: the server reads only the public profile, and stores no personal address (an account's address is its GitHub no-reply address). The GitHub token is kept in the server's memory for one hour after sign-in, to check repository access, and never written to the database.
+
+Create the OAuth App under the GitHub account or organisation that runs the catalog, with the callback address of the web site (`https://<site>/auth/github/callback`). Logins listed in `AGENTECA_ADMIN_GITHUB` are administrators; removing a login from the list takes the role back at its next sign-in.
+
 ## Roles and catalogs
 
-Three roles, free of charge: **reader**, **editor** (publishes), **administrator** (removes, manages accounts and catalogs).
+Three roles, free of charge: **reader**, **editor** (publishes any repository), **administrator** (moderates, manages accounts and catalogs).
+
+Any account signed in with GitHub can also add, to a public catalog, the **public GitHub repositories it can write to** (checked with GitHub when the package is added). A package is published as soon as one of its versions passes the security scan; when none does, it stays `blocked` and only its maintainer sees it, with the findings. The maintainer edits the description, tags and tools, refreshes and deletes the package. Limits: 20 new packages per account per day, 30 repository reads per hour.
+
+Anyone signed in can **report** a package. Administrators review reports (`GET /api/v1/reports`), take a package down (`POST /api/v1/packages/{id}/remove`, with a reason its maintainer sees) or put it back. A package taken down stays down across refreshes, and its maintainer cannot delete it to add it again.
+
+New version tags are picked up every `AGENTECA_REFRESH_HOURS` hours, or at once with `POST /api/v1/packages/{id}/refresh`. A new version that the scan blocks is not published: the previous one stays the latest, and its files stay readable only by the maintainers.
 
 A catalog is **public** (readable without an account) or **private**. In a private catalog, only its members and the administrators have a role; for everyone else, it cannot be told apart from a missing catalog (404 answer).
 
@@ -102,7 +118,7 @@ Limits: the Cursor format only documents local sources, so a Cursor export of re
 - Every indexed version is scanned (hidden Unicode, suspicious patterns); findings are exposed by the API.
 - Audit log: one JSON line per event on standard output.
 
-Not covered in 0.1.0: rate limiting of sign-in attempts (to be done at the proxy), token rotation, account deletion through the API.
+Not covered yet: rate limiting of sign-in attempts (to be done at the proxy), token rotation, account deletion through the API. The per-account limits of additions and reports are kept in memory: they reset when the server restarts.
 
 ## Premium edition
 

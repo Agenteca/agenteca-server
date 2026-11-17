@@ -7,11 +7,23 @@ This project follows [Semantic Versioning](https://semver.org/) and the
 
 ### Added
 
+- Sign-in with GitHub (`GET /api/v1/auth/providers`, `POST /api/v1/auth/github`), without any GitHub scope and without storing a personal address. `AGENTECA_ADMIN_GITHUB` names the administrators.
+- Maintainers add the public GitHub repositories they can write to (`POST /api/v1/packages`, checked with GitHub), with a preview that writes nothing (`dryRun`). Limits per account.
+- `GET /api/v1/me/packages`, `GET /api/v1/me/github/repositories`, `PATCH /api/v1/packages/{id}` (description, tags, tools; `featured` for administrators), `GET /api/v1/tags`.
+- Moderation: reports (`POST /api/v1/packages/{id}/reports`, `GET /api/v1/reports`, `POST /api/v1/reports/{id}/dismiss`), take-down and restore of a package.
+- Automatic refresh of every package (`AGENTECA_REFRESH_HOURS`, 6 hours by default).
+- Package objects carry `owner`, `scan`, `contents` (counts), `featured`, `statusReason`, `createdAt`, and `webUrl` when `AGENTECA_WEB_URL` is set. Versions carry their `readme`. Search accepts `tag`, `featured` and `sort`.
+- Database migration 3 (GitHub accounts, package owners and moderation, reports).
+
 - `POST /api/v1/packages` accepts `tools`: the compatible tools of a package that does not declare them (for example a native plugin of a single tool). They are kept when the package is refreshed (database migration 2).
 
 ### Changed
 
 - When a package name is already used by another source in a catalog, the error suggests the `name` field.
+- A package whose every version is blocked by the security scan is `blocked` instead of published; a new blocked version no longer replaces the latest clean one. The files of a blocked version are shown only to its maintainers.
+- The account that added a package can delete it; deleting a package taken down by a moderator stays reserved to administrators.
+- A refused publication (premium validation) no longer writes anything.
+- API version 0.2.0.
 
 ## [0.1.0] - 2026-11-10
 
