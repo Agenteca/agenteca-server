@@ -348,3 +348,68 @@ describe('install counts', () => {
     expect(guard.accept('203.0.113.1', 1, 'claude', new Date('2026-12-02T00:00:01Z'))).toBe(true);
   });
 });
+
+describe('account deletion', () => {
+  it('deletes the account, its sessions and reviews, and leaves its packages and reports without it', async () => {
+    const { h, alice, publish } = await setup();
+    const demo = await publish(DEMO, alice);
+    const other = await publish(OTHER, h.tokens.editor, 'other-pack');
+    await h.call('PUT', `/api/v1/packages/${other.id}/reviews/mine`, {
+      token: alice,
+      body: { rating: 4, body: 'Utile.' },
+    });
+    expect(
+      (
+        await h.call('POST', `/api/v1/packages/${other.id}/reports`, {
+          token: alice,
+          body: { reason: 'broken', details: 'Ne s’installe pas.' },
+        })
+      ).status,
+    ).toBe(201);
+    const apiToken = (await h.call('POST', '/api/v1/tokens', { token: alice, body: { name: 'ci' } })).body
+      .token as string;
+
+    // An API token cannot delete the account: only a signed-in session can.
+    const refused = await h.call('DELETE', '/api/v1/me', { token: apiToken });
+    expect(refused.status).toBe(403);
+    expect(refused.body.error.code).toBe('SESSION_REQUIRED');
+
+    const deleted = await h.call('DELETE', '/api/v1/me', { token: alice });
+    expect(deleted).toEqual({ status: 200, body: { ok: true, deletedPackages: 0, keptPackages: 1 } });
+    expect((await h.call('GET', '/api/v1/me', { token: alice })).status).toBe(401);
+    expect((await h.call('GET', '/api/v1/me', { token: apiToken })).status).toBe(401);
+    expect(h.db.prepare("SELECT COUNT(*) AS n FROM users WHERE github_login = 'alice'").get()).toEqual({
+      n: 0,
+    });
+    const kept = await h.call('GET', `/api/v1/packages/${demo.id}`);
+    expect(kept.status).toBe(200);
+    expect(kept.body.owner).toBeNull();
+    expect((await h.call('GET', `/api/v1/packages/${other.id}`)).body.rating).toEqual({
+      average: null,
+      count: 0,
+    });
+    expect(h.db.prepare('SELECT user_id, reason FROM reports').all()).toEqual([
+      { user_id: null, reason: 'broken' },
+    ]);
+  });
+
+  it('can take the packages of the account along, except those taken down', async () => {
+    const { h, alice, publish } = await setup();
+    const demo = await publish(DEMO, alice);
+    const deleted = await h.call('DELETE', '/api/v1/me?deletePackages=true', { token: alice });
+    expect(deleted.body).toEqual({ ok: true, deletedPackages: 1, keptPackages: 0 });
+    expect((await h.call('GET', `/api/v1/packages/${demo.id}`)).status).toBe(404);
+  });
+
+  it('keeps the only administrator', async () => {
+    const { h } = await setup();
+    const session = (
+      await h.call('POST', '/api/v1/auth/login', {
+        body: { email: 'admin@example.test', password: 'mot-de-passe-admin' },
+      })
+    ).body.token as string;
+    const refused = await h.call('DELETE', '/api/v1/me', { token: session });
+    expect(refused.status).toBe(409);
+    expect(refused.body.error.code).toBe('LAST_ADMIN');
+  });
+});

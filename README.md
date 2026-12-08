@@ -92,6 +92,10 @@ With a GitHub OAuth App configured, anyone can sign in with GitHub. The app requ
 
 Create the OAuth App under the GitHub account or organisation that runs the catalog, with the callback address of the web site (`https://<site>/auth/github/callback`). Logins listed in `AGENTECA_ADMIN_GITHUB` are administrators; removing a login from the list takes the role back at its next sign-in.
 
+### Deleting an account
+
+`DELETE /api/v1/me` deletes the signed-in account, from a session only (never with an API token). Its sessions, API tokens, reviews and catalog memberships go with it; its reports stay, without it. The packages it added stay in the catalog without a maintainer, or are deleted too with `?deletePackages=true`, except the ones taken down by a moderator. The only administrator cannot delete their account (`LAST_ADMIN`). Signing in with GitHub again later creates a new, empty account.
+
 ## Roles and catalogs
 
 Three roles, free of charge: **reader**, **editor** (publishes any repository), **administrator** (moderates, manages accounts and catalogs).

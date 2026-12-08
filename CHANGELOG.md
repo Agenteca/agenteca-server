@@ -19,6 +19,7 @@ This project follows [Semantic Versioning](https://semver.org/) and the
 - Search sorts by `stars`, `rating` and `trending`, and filters by `collection`.
 - Collections of packages by profession or use (`GET /api/v1/collections`, `GET`, `PUT` and `DELETE /api/v1/collections/{slug}`), with translated titles; new access action `collection.manage`.
 - Database migration 4 (stars and their history, reviews, collections).
+- Account deletion (`DELETE /api/v1/me`, from a session only): sessions, tokens, reviews and memberships are deleted, reports stay without the account, packages stay without a maintainer unless `deletePackages=true`. The only administrator cannot delete their account.
 - Anonymous install counts reported by `ahub` (`POST /api/v1/installs`): only a total per package, day and tool is stored; package objects carry `installs`, search sorts by `installs`, and the trend counts the installs of the last week. `AGENTECA_TRUST_PROXY` reads the caller address behind a reverse proxy (database migration 5).
 
 - `POST /api/v1/packages` accepts `tools`: the compatible tools of a package that does not declare them (for example a native plugin of a single tool). They are kept when the package is refreshed (database migration 2).

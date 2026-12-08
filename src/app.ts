@@ -849,6 +849,82 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
 
   app.openapi(
     createRoute({
+      method: 'delete',
+      path: '/api/v1/me',
+      tags: ['Accounts'],
+      summary: 'Deletes the current account',
+      description:
+        'Only from a signed-in session, never with an API token. Deletes the account, its sessions and API tokens, its reviews and its catalog memberships; its reports stay, without it. The packages it added stay in the catalog without a maintainer, unless `deletePackages` is `true` (packages taken down by a moderator always stay). The only administrator cannot delete their account.',
+      security,
+      request: {
+        query: z.object({
+          deletePackages: z
+            .enum(['true', 'false'])
+            .default('false')
+            .openapi({ description: 'Also delete the packages this account added.' }),
+        }),
+      },
+      responses: {
+        200: json(
+          z.object({
+            ok: z.literal(true),
+            deletedPackages: z.number().int(),
+            keptPackages: z.number().int().openapi({ description: 'Packages left without a maintainer.' }),
+          }),
+          'Account deleted',
+        ),
+        401: errors[401],
+        403: errors[403],
+        409: errors[409],
+      },
+    }),
+    (c) => {
+      const user = currentUser(c);
+      const session = db.prepare('SELECT kind FROM tokens WHERE token_hash = ?').get(c.get('tokenHash')) as
+        { kind: 'session' | 'api' } | undefined;
+      if (session?.kind !== 'session')
+        throw new HttpError(
+          403,
+          'SESSION_REQUIRED',
+          'an account can only be deleted from a signed-in session, not with an API token',
+        );
+      if (
+        user.role === 'admin' &&
+        (db.prepare("SELECT COUNT(*) AS n FROM users WHERE role = 'admin'").get() as { n: number }).n <= 1
+      )
+        throw new HttpError(
+          409,
+          'LAST_ADMIN',
+          'the only administrator cannot delete their account: make someone else an administrator first',
+        );
+      const owned = db
+        .prepare('SELECT id, status FROM packages WHERE owner_user_id = ?')
+        .all(user.id) as Array<{
+        id: number;
+        status: string;
+      }>;
+      // A package taken down by a moderator stays, so that it cannot come back under another account.
+      const removed =
+        c.req.valid('query').deletePackages === 'true' ? owned.filter((p) => p.status !== 'removed') : [];
+      const sessions = db.prepare('SELECT token_hash FROM tokens WHERE user_id = ?').all(user.id) as Array<{
+        token_hash: string;
+      }>;
+      audit(c, 'account.delete', 'success', user.login ?? user.email, { deletedPackages: removed.length });
+      db.transaction(() => {
+        for (const p of removed) db.prepare('DELETE FROM packages WHERE id = ?').run(p.id);
+        // Tokens, reviews and memberships go with the account; reports and packages lose their link to it.
+        db.prepare('DELETE FROM users WHERE id = ?').run(user.id);
+      })();
+      for (const t of sessions) githubTokens.delete(t.token_hash);
+      return c.json(
+        { ok: true as const, deletedPackages: removed.length, keptPackages: owned.length - removed.length },
+        200,
+      );
+    },
+  );
+
+  app.openapi(
+    createRoute({
       method: 'get',
       path: '/api/v1/tokens',
       tags: ['Accounts'],

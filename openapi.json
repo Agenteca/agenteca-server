@@ -1470,6 +1470,96 @@
             }
           }
         }
+      },
+      "delete": {
+        "tags": [
+          "Accounts"
+        ],
+        "summary": "Deletes the current account",
+        "description": "Only from a signed-in session, never with an API token. Deletes the account, its sessions and API tokens, its reviews and its catalog memberships; its reports stay, without it. The packages it added stay in the catalog without a maintainer, unless `deletePackages` is `true` (packages taken down by a moderator always stay). The only administrator cannot delete their account.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "enum": [
+                "true",
+                "false"
+              ],
+              "default": "false",
+              "description": "Also delete the packages this account added."
+            },
+            "required": false,
+            "name": "deletePackages",
+            "in": "query"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Account deleted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "deletedPackages": {
+                      "type": "integer"
+                    },
+                    "keptPackages": {
+                      "type": "integer",
+                      "description": "Packages left without a maintainer."
+                    }
+                  },
+                  "required": [
+                    "ok",
+                    "deletedPackages",
+                    "keptPackages"
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Insufficient rights",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
       }
     },
     "/api/v1/tokens": {
