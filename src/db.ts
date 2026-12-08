@@ -179,6 +179,16 @@ export const MIGRATIONS: string[] = [
   );
   CREATE INDEX idx_collection_packages_package ON collection_packages(package_id);
   `,
+  // 5: anonymous install counts, one total per package, day and tool (nothing about who installed).
+  `
+  CREATE TABLE package_installs (
+    package_id INTEGER NOT NULL REFERENCES packages(id) ON DELETE CASCADE,
+    day TEXT NOT NULL,
+    tool TEXT NOT NULL,
+    count INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (package_id, day, tool)
+  );
+  `,
 ];
 
 /** Opens the database (file or `:memory:`) and applies the missing migrations. */

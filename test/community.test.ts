@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, it } from 'vitest';
-import { GitHubStars, recordStars, refreshStars, trendScores } from '../src/index.js';
+import { GitHubStars, InstallGuard, recordStars, refreshStars, trendScores } from '../src/index.js';
 import { cleanupTmp, demoPackage, gitRepo, harness } from './helpers.js';
 
 afterAll(cleanupTmp);
@@ -38,6 +38,8 @@ async function setup(stars: Record<string, number> = { 'acme/demo-pack': 42, 'ac
   const h = await harness({ [DEMO]: repo, [OTHER]: repo }, undefined, {
     github: { clientId: 'client-id', clientSecret: 'secret', fetch },
     stars: new GitHubStars({ clientId: 'client-id', clientSecret: 'secret', fetch }),
+    callerAddress: (c) => c.req.header('x-test-caller'),
+    limits: { installsPerCallerPerDay: 3 },
   });
   const alice = (
     await h.call('POST', '/api/v1/auth/github', {
@@ -289,5 +291,60 @@ describe('collections', () => {
       200,
     );
     expect((await h.call('GET', '/api/v1/collections/writing')).status).toBe(404);
+  });
+});
+
+describe('install counts', () => {
+  const report = (h: Awaited<ReturnType<typeof setup>>['h'], caller: string, installs: unknown[]) =>
+    h.call('POST', '/api/v1/installs', { body: { installs }, headers: { 'x-test-caller': caller } });
+
+  it('count a computer once a day per package and tool, and ignore what the catalog does not list', async () => {
+    const { h, publish } = await setup();
+    const demo = await publish(DEMO, h.tokens.editor);
+    await publish(OTHER, h.tokens.editor, 'other-pack');
+    const first = await report(h, '203.0.113.1', [
+      { name: 'demo-pack', version: '1.0.0', tool: 'claude' },
+      { name: 'demo-pack', version: '1.0.0', tool: 'cursor' },
+      { name: 'unknown-pack', tool: 'claude' },
+      { name: 'demo-pack', tool: 'emacs' },
+    ]);
+    expect(first).toEqual({ status: 202, body: { counted: 2 } });
+    // Same computer, same day: not counted again. Another computer: counted.
+    expect((await report(h, '203.0.113.1', [{ name: 'demo-pack', tool: 'claude' }])).body.counted).toBe(0);
+    expect((await report(h, '198.51.100.7', [{ name: 'demo-pack', tool: 'claude' }])).body.counted).toBe(1);
+
+    const stored = h.db.prepare('SELECT * FROM package_installs ORDER BY tool').all();
+    // Only totals per package, day and tool: no address, no version.
+    expect(Object.keys(stored[0] as object).sort()).toEqual(['count', 'day', 'package_id', 'tool']);
+    expect(stored.map((r: any) => [r.tool, r.count])).toEqual([
+      ['claude', 2],
+      ['cursor', 1],
+    ]);
+    expect((await h.call('GET', `/api/v1/packages/${demo.id}`)).body.installs).toBe(3);
+    const list = await h.call('GET', '/api/v1/packages?sort=installs');
+    expect(list.body.items.map((p: { name: string; installs: number }) => [p.name, p.installs])).toEqual([
+      ['demo-pack', 3],
+      ['other-pack', 0],
+    ]);
+    expect(trendScores(h.db).get(demo.id)).toBe(3);
+  });
+
+  it('stop counting a computer past its daily limit, and reject malformed reports', async () => {
+    const { h, publish } = await setup();
+    await publish(DEMO, h.tokens.editor);
+    await publish(OTHER, h.tokens.editor, 'other-pack');
+    const all = ['claude', 'codex', 'copilot', 'cursor'].map((tool) => ({ name: 'demo-pack', tool }));
+    expect((await report(h, '203.0.113.9', all)).body.counted).toBe(3);
+    expect((await report(h, '203.0.113.9', [{ name: 'other-pack', tool: 'claude' }])).body.counted).toBe(0);
+    expect((await report(h, '203.0.113.9', [])).status).toBe(400);
+    expect((await h.call('POST', '/api/v1/installs', { body: { installs: 'demo-pack' } })).status).toBe(400);
+  });
+
+  it('forget callers every day', () => {
+    const guard = new InstallGuard(10);
+    const day1 = new Date('2026-12-01T10:00:00Z');
+    expect(guard.accept('203.0.113.1', 1, 'claude', day1)).toBe(true);
+    expect(guard.accept('203.0.113.1', 1, 'claude', day1)).toBe(false);
+    expect(guard.accept('203.0.113.1', 1, 'claude', new Date('2026-12-02T00:00:01Z'))).toBe(true);
   });
 });

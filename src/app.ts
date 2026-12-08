@@ -50,10 +50,14 @@ import {
   writeIndex,
 } from './indexer.js';
 import {
+  InstallGuard,
+  installsByPackage,
+  installsOf,
   ratingOf,
   ratingScore,
   ratingsByPackage,
   type RatingSummary,
+  recordInstall,
   recordStars,
   repositoryOf,
   trendScores,
@@ -73,6 +77,11 @@ export interface AppOptions {
   webUrl?: string;
   /** Reads the GitHub stars of a package when it is added or refreshed. */
   stars?: GitHubStars;
+  /**
+   * Network address of the caller of a request. Install reports use it in memory only, to count
+   * one computer once a day; it is never written. Absent: every caller shares one address.
+   */
+  callerAddress?: (c: Context) => string | undefined;
   limits?: {
     /** Packages a maintainer (not an editor) can add per day. */
     submissionsPerDay?: number;
@@ -81,6 +90,8 @@ export interface AppOptions {
     reportsPerDay?: number;
     /** Reviews written or edited per account and per day. */
     reviewsPerDay?: number;
+    /** Installs one computer can report per day (each package and tool counts once a day). */
+    installsPerCallerPerDay?: number;
   };
 }
 
@@ -178,6 +189,10 @@ const PackageSchema = z
         'Stars of the GitHub repository at the last check (null outside GitHub, or not checked yet).',
     }),
     rating: RatingSchema.openapi({ description: 'Ratings left by Agenteca accounts.' }),
+    installs: z.number().int().openapi({
+      description:
+        'Installs reported by ahub: an anonymous total, counting one computer once a day per package and tool.',
+    }),
     installCommand: z.string(),
     webUrl: z.string().optional().openapi({ description: 'Page of the package on the web site.' }),
     createdAt: z.string(),
@@ -461,6 +476,7 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
   const limits = options.limits ?? {};
   const attempts = new RateLimiter(limits.attemptsPerHour ?? 30, 60 * 60 * 1000);
   const reportLimiter = new RateLimiter(limits.reportsPerDay ?? 10, 24 * 60 * 60 * 1000);
+  const installGuard = new InstallGuard(limits.installsPerCallerPerDay ?? 100);
   const webUrl = options.webUrl?.replace(/\/+$/, '');
 
   const audit = (
@@ -568,11 +584,11 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
       mcpServers: s.mcpServers?.length ?? 0,
     };
   };
-  /** `ratings`: ratings of every package, when a listing already read them. */
+  /** `stats`: ratings and installs of every package, when a listing already read them. */
   const packageDto = (
     pkg: PackageRow,
     catalogSlug: string,
-    ratings?: Map<number, RatingSummary>,
+    stats?: { ratings: Map<number, RatingSummary>; installs: Map<number, number> },
   ): PackageDto => {
     const source = pkg.latest_ref ? `${pkg.source}#${pkg.latest_ref}` : pkg.source;
     const latest = latestVersionRow(pkg);
@@ -595,7 +611,8 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
       owner: ownerDto(pkg.owner_user_id),
       featured: pkg.featured === 1,
       stars: pkg.github_stars,
-      rating: ratings ? (ratings.get(pkg.id) ?? { average: null, count: 0 }) : ratingOf(db, pkg.id),
+      rating: stats ? (stats.ratings.get(pkg.id) ?? { average: null, count: 0 }) : ratingOf(db, pkg.id),
+      installs: stats ? (stats.installs.get(pkg.id) ?? 0) : installsOf(db, pkg.id),
       installCommand: `ahub add ${source}`,
       ...(webUrl ? { webUrl: `${webUrl}/packages/${pkg.id}` } : {}),
       createdAt: pkg.created_at,
@@ -1215,11 +1232,11 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
             .optional()
             .openapi({ description: 'Keeps only the packages of this collection.' }),
           sort: z
-            .enum(['relevance', 'updated', 'name', 'stars', 'rating', 'trending'])
+            .enum(['relevance', 'updated', 'name', 'stars', 'rating', 'trending', 'installs'])
             .default('relevance')
             .openapi({
               description:
-                '`relevance`: best matches first when searching, the order of the collection or featured packages first otherwise. `stars`: most GitHub stars. `rating`: best rated (a mean based on few ratings counts less). `trending`: stars gained over the last week and recent reviews.',
+                '`relevance`: best matches first when searching, the order of the collection or featured packages first otherwise. `stars`: most GitHub stars. `rating`: best rated (a mean based on few ratings counts less). `trending`: stars gained, recent reviews and installs over the last week. `installs`: most installed.',
             }),
           page: z.coerce.number().int().min(1).default(1),
           pageSize: z.coerce.number().int().min(1).max(100).default(20),
@@ -1288,10 +1305,16 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
         return n;
       };
       const ratings = ratingsByPackage(db);
+      const installs = installsByPackage(db);
       const starsOf = (r: PackageRow): number => r.github_stars ?? -1;
       const byName = (a: PackageRow, b: PackageRow): number => a.name.localeCompare(b.name);
       if (sort === 'updated') rows.sort((a, b) => b.updated_at.localeCompare(a.updated_at));
       else if (sort === 'stars') rows.sort((a, b) => starsOf(b) - starsOf(a) || byName(a, b));
+      else if (sort === 'installs')
+        rows.sort(
+          (a, b) =>
+            (installs.get(b.id) ?? 0) - (installs.get(a.id) ?? 0) || starsOf(b) - starsOf(a) || byName(a, b),
+        );
       else if (sort === 'rating')
         rows.sort(
           (a, b) =>
@@ -1311,7 +1334,7 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
         rows.sort((a, b) => score(b) - score(a) || byName(a, b));
       const items = rows
         .slice((page - 1) * pageSize, page * pageSize)
-        .map((r) => packageDto(r, slugById.get(r.catalog_id)!, ratings));
+        .map((r) => packageDto(r, slugById.get(r.catalog_id)!, { ratings, installs }));
       return c.json({ items, total: rows.length, page, pageSize }, 200);
     },
   );
@@ -1789,8 +1812,8 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
       const rows = db
         .prepare('SELECT * FROM packages WHERE owner_user_id = ? ORDER BY updated_at DESC, id DESC')
         .all(currentUser(c).id) as PackageRow[];
-      const ratings = ratingsByPackage(db);
-      return c.json({ items: rows.map((r) => packageDto(r, catalogById(r.catalog_id).slug, ratings)) }, 200);
+      const stats = { ratings: ratingsByPackage(db), installs: installsByPackage(db) };
+      return c.json({ items: rows.map((r) => packageDto(r, catalogById(r.catalog_id).slug, stats)) }, 200);
     },
   );
 
@@ -2400,6 +2423,69 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
       packages,
     };
   };
+  // --- Install counts -----------------------------------------------------------
+
+  app.openapi(
+    createRoute({
+      method: 'post',
+      path: '/api/v1/installs',
+      tags: ['Packages'],
+      summary: 'Reports installs made by ahub (anonymous count)',
+      description:
+        'ahub calls it after installing or updating packages of this catalog, unless the user turned it off. Only a total per package, day and tool is stored: no account, no address, nothing about the project. Unknown names and tools are ignored; a computer counts once a day per package and tool.',
+      request: {
+        body: {
+          required: true,
+          content: {
+            'application/json': {
+              schema: z.object({
+                installs: z
+                  .array(
+                    z.object({
+                      name: z.string().min(1).max(214),
+                      version: z.string().max(100).optional(),
+                      tool: z.string().max(32),
+                    }),
+                  )
+                  .min(1)
+                  .max(50),
+              }),
+            },
+          },
+        },
+      },
+      responses: {
+        202: json(z.object({ counted: z.number().int() }), 'Report received'),
+        400: errors[400],
+      },
+    }),
+    (c) => {
+      const { installs } = c.req.valid('json');
+      const caller = options.callerAddress?.(c) ?? '';
+      const readable = new Set(
+        (db.prepare('SELECT * FROM catalogs').all() as CatalogRow[])
+          .filter((r) => allowed(c, 'package.read', r))
+          .map((r) => r.id),
+      );
+      const tools = ToolSchema.options as readonly string[];
+      let counted = 0;
+      for (const item of installs) {
+        if (!tools.includes(item.tool)) continue;
+        const matches = (
+          db
+            .prepare("SELECT id, catalog_id FROM packages WHERE name = ? AND status = 'published'")
+            .all(item.name) as Array<{ id: number; catalog_id: number }>
+        ).filter((r) => readable.has(r.catalog_id));
+        // The same name in several catalogs: nothing says which one was installed.
+        if (matches.length !== 1) continue;
+        if (!installGuard.accept(caller, matches[0]!.id, item.tool)) continue;
+        recordInstall(db, matches[0]!.id, item.tool);
+        counted++;
+      }
+      return c.json({ counted }, 202);
+    },
+  );
+
   const collectionBySlug = (slug: string): CollectionRow | undefined =>
     db.prepare('SELECT * FROM collections WHERE slug = ?').get(slug) as CollectionRow | undefined;
 

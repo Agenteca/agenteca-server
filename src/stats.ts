@@ -1,7 +1,9 @@
 /**
  * Popularity signals of the packages: GitHub stars (read with the credentials of the server),
- * ratings left by signed-in accounts, and the trend that combines both over the last days.
+ * ratings left by signed-in accounts, anonymous install counts reported by ahub, and the trend
+ * that combines them over the last days.
  */
+import { createHmac, randomBytes } from 'node:crypto';
 import type { Db, PackageRow } from './db.js';
 import { GitHubError, type GitHubStars } from './github.js';
 import { parseSource } from './indexer.js';
@@ -13,6 +15,8 @@ const TREND_STAR_DAYS = 7;
 const TREND_REVIEW_DAYS = 14;
 /** A recent review weighs as much as this many new stars in the trend. */
 const TREND_REVIEW_WEIGHT = 3;
+/** Installs of the last days count in the trend, one point each. */
+const TREND_INSTALL_DAYS = 7;
 
 const day = (d: Date): string => d.toISOString().slice(0, 10);
 
@@ -140,8 +144,8 @@ export function ratingScore(r: RatingSummary | undefined): number {
 
 /**
  * Trend of each package: stars gained over the last week (compared with the history point of a
- * week ago, or with the first point when the package is newer) plus the recent reviews. Only
- * packages with a positive trend appear.
+ * week ago, or with the first point when the package is newer), plus the recent reviews and the
+ * installs of the last week. Only packages with a positive trend appear.
  */
 export function trendScores(db: Db, now = new Date()): Map<number, number> {
   const scores = new Map<number, number>();
@@ -175,5 +179,73 @@ export function trendScores(db: Db, now = new Date()): Map<number, number> {
     n: number;
   }>;
   for (const r of reviews) scores.set(r.id, (scores.get(r.id) ?? 0) + TREND_REVIEW_WEIGHT * r.n);
+  const installs = db
+    .prepare(
+      'SELECT package_id AS id, SUM(count) AS n FROM package_installs WHERE day > ? GROUP BY package_id',
+    )
+    .all(day(new Date(now.getTime() - TREND_INSTALL_DAYS * DAY_MS))) as Array<{ id: number; n: number }>;
+  for (const r of installs) scores.set(r.id, (scores.get(r.id) ?? 0) + r.n);
   return scores;
+}
+
+// --- Install counts -----------------------------------------------------------
+
+/** Adds one install of a package for a tool to today's total. */
+export function recordInstall(db: Db, packageId: number, tool: string, now = new Date()): void {
+  db.prepare(
+    'INSERT INTO package_installs (package_id, day, tool, count) VALUES (?, ?, ?, 1) ON CONFLICT (package_id, day, tool) DO UPDATE SET count = count + 1',
+  ).run(packageId, day(now), tool);
+}
+
+/** Installs of one package, all days and tools. */
+export function installsOf(db: Db, packageId: number): number {
+  const row = db
+    .prepare('SELECT COALESCE(SUM(count), 0) AS n FROM package_installs WHERE package_id = ?')
+    .get(packageId) as { n: number };
+  return row.n;
+}
+
+/** Installs of every package that has some, for the listings. */
+export function installsByPackage(db: Db): Map<number, number> {
+  const rows = db
+    .prepare('SELECT package_id AS id, SUM(count) AS n FROM package_installs GROUP BY package_id')
+    .all() as Array<{ id: number; n: number }>;
+  return new Map(rows.map((r) => [r.id, r.n]));
+}
+
+/**
+ * Keeps one computer from inflating the counts: an install counts once per day for a given
+ * caller, package and tool, and a caller counts at most `perCallerPerDay` installs a day.
+ * Everything stays in memory and is forgotten at the end of the day; callers are only known by a
+ * keyed hash whose key changes every day, so their addresses are never kept.
+ */
+export class InstallGuard {
+  private today = '';
+  private key = randomBytes(32);
+  private readonly seen = new Set<string>();
+  private readonly perCaller = new Map<string, number>();
+
+  constructor(
+    private readonly perCallerPerDay = 100,
+    /** Beyond this many distinct installs in a day, further ones are not counted (flood). */
+    private readonly maxPerDay = 1_000_000,
+  ) {}
+
+  accept(caller: string, packageId: number, tool: string, now = new Date()): boolean {
+    const d = day(now);
+    if (d !== this.today) {
+      this.today = d;
+      this.key = randomBytes(32);
+      this.seen.clear();
+      this.perCaller.clear();
+    }
+    const who = createHmac('sha256', this.key).update(caller).digest('base64url');
+    const entry = `${who}:${packageId}:${tool}`;
+    if (this.seen.has(entry) || this.seen.size >= this.maxPerDay) return false;
+    const n = this.perCaller.get(who) ?? 0;
+    if (n >= this.perCallerPerDay) return false;
+    this.seen.add(entry);
+    this.perCaller.set(who, n + 1);
+    return true;
+  }
 }

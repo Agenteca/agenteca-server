@@ -59,7 +59,7 @@ export interface Harness {
   call(
     method: string,
     url: string,
-    opts?: { token?: string; body?: unknown },
+    opts?: { token?: string; body?: unknown; headers?: Record<string, string> },
   ): Promise<{ status: number; body: any }>;
 }
 
@@ -103,7 +103,7 @@ export async function harness(
         }),
   });
   const call: Harness['call'] = async (method, url, opts = {}) => {
-    const headers: Record<string, string> = {};
+    const headers: Record<string, string> = { ...opts.headers };
     if (opts.token) headers.authorization = `Bearer ${opts.token}`;
     if (opts.body !== undefined) headers['content-type'] = 'application/json';
     const res = await app.request(url, {

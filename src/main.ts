@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { serve } from '@hono/node-server';
+import { getConnInfo } from '@hono/node-server/conninfo';
 import { mkdirSync } from 'node:fs';
 import path from 'node:path';
 import { createApp } from './app.js';
@@ -15,7 +16,8 @@ import { startRefreshLoop } from './refresh.js';
  *   AGENTECA_ADMIN_EMAIL, AGENTECA_ADMIN_PASSWORD (first start only),
  *   AGENTECA_GITHUB_CLIENT_ID, AGENTECA_GITHUB_CLIENT_SECRET, AGENTECA_ADMIN_GITHUB (sign-in with GitHub),
  *   AGENTECA_GITHUB_TOKEN (optional token of the server, no scope: reads the stars of the repositories),
- *   AGENTECA_REFRESH_HOURS (6; 0 turns the automatic refresh off).
+ *   AGENTECA_REFRESH_HOURS (6; 0 turns the automatic refresh off),
+ *   AGENTECA_TRUST_PROXY (1 behind one reverse proxy: the caller address is the last X-Forwarded-For entry).
  */
 async function main(): Promise<void> {
   const dataDir = path.resolve(process.env.AGENTECA_DATA_DIR ?? './data');
@@ -49,11 +51,23 @@ async function main(): Promise<void> {
     ...(process.env.AGENTECA_GITHUB_TOKEN ? { token: process.env.AGENTECA_GITHUB_TOKEN } : {}),
     ...(clientId && clientSecret ? { clientId, clientSecret } : {}),
   });
+  const trustProxy = process.env.AGENTECA_TRUST_PROXY === '1';
   const app = createApp({
     db,
     extensions,
     indexer,
     stars,
+    // Used in memory only, so that one computer counts once a day in the install counts.
+    callerAddress: (c) => {
+      // The last address is the one the proxy saw; earlier ones are sent by the client and can be forged.
+      const forwarded = trustProxy ? c.req.header('x-forwarded-for')?.split(',').pop()?.trim() : undefined;
+      if (forwarded) return forwarded;
+      try {
+        return getConnInfo(c).remote.address;
+      } catch {
+        return undefined;
+      }
+    },
     ...(process.env.AGENTECA_PUBLIC_URL ? { publicUrl: process.env.AGENTECA_PUBLIC_URL } : {}),
     ...(process.env.AGENTECA_WEB_URL ? { webUrl: process.env.AGENTECA_WEB_URL } : {}),
     ...(clientId && clientSecret

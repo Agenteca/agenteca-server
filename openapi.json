@@ -359,6 +359,10 @@
           "rating": {
             "$ref": "#/components/schemas/Rating"
           },
+          "installs": {
+            "type": "integer",
+            "description": "Installs reported by ahub: an anonymous total, counting one computer once a day per package and tool."
+          },
           "installCommand": {
             "type": "string"
           },
@@ -393,6 +397,7 @@
           "featured",
           "stars",
           "rating",
+          "installs",
           "installCommand",
           "createdAt",
           "updatedAt"
@@ -2348,10 +2353,11 @@
                 "name",
                 "stars",
                 "rating",
-                "trending"
+                "trending",
+                "installs"
               ],
               "default": "relevance",
-              "description": "`relevance`: best matches first when searching, the order of the collection or featured packages first otherwise. `stars`: most GitHub stars. `rating`: best rated (a mean based on few ratings counts less). `trending`: stars gained over the last week and recent reviews."
+              "description": "`relevance`: best matches first when searching, the order of the collection or featured packages first otherwise. `stars`: most GitHub stars. `rating`: best rated (a mean based on few ratings counts less). `trending`: stars gained, recent reviews and installs over the last week. `installs`: most installed."
             },
             "required": false,
             "name": "sort",
@@ -4414,6 +4420,87 @@
           },
           "404": {
             "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/installs": {
+      "post": {
+        "tags": [
+          "Packages"
+        ],
+        "summary": "Reports installs made by ahub (anonymous count)",
+        "description": "ahub calls it after installing or updating packages of this catalog, unless the user turned it off. Only a total per package, day and tool is stored: no account, no address, nothing about the project. Unknown names and tools are ignored; a computer counts once a day per package and tool.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "installs": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "name": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 214
+                        },
+                        "version": {
+                          "type": "string",
+                          "maxLength": 100
+                        },
+                        "tool": {
+                          "type": "string",
+                          "maxLength": 32
+                        }
+                      },
+                      "required": [
+                        "name",
+                        "tool"
+                      ]
+                    },
+                    "minItems": 1,
+                    "maxItems": 50
+                  }
+                },
+                "required": [
+                  "installs"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Report received",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "counted": {
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "counted"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request",
             "content": {
               "application/json": {
                 "schema": {
