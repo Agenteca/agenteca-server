@@ -11,7 +11,17 @@ import {
   userFromToken,
   verifyPassword,
 } from './auth.js';
-import type { CatalogRow, Db, FileRow, PackageRow, ReportRow, UserRow, VersionRow } from './db.js';
+import type {
+  CatalogRow,
+  CollectionRow,
+  Db,
+  FileRow,
+  PackageRow,
+  ReportRow,
+  ReviewRow,
+  UserRow,
+  VersionRow,
+} from './db.js';
 import {
   type Action,
   type CatalogRef,
@@ -20,7 +30,15 @@ import {
   type ServerExtensions,
   type User,
 } from './extensions.js';
-import { GitHubClient, GitHubError, type GitHubOptions, GitHubTokenStore, RateLimiter } from './github.js';
+import {
+  GitHubClient,
+  GitHubError,
+  type GitHubOptions,
+  type GitHubRepo,
+  type GitHubStars,
+  GitHubTokenStore,
+  RateLimiter,
+} from './github.js';
 import {
   IndexError,
   indexPackage,
@@ -31,6 +49,15 @@ import {
   toolsFromSummary,
   writeIndex,
 } from './indexer.js';
+import {
+  ratingOf,
+  ratingScore,
+  ratingsByPackage,
+  type RatingSummary,
+  recordStars,
+  repositoryOf,
+  trendScores,
+} from './stats.js';
 
 export const API_VERSION = '0.2.0';
 
@@ -44,12 +71,16 @@ export interface AppOptions {
   github?: GitHubOptions;
   /** Public address of the web site: package objects then carry a `webUrl`. */
   webUrl?: string;
+  /** Reads the GitHub stars of a package when it is added or refreshed. */
+  stars?: GitHubStars;
   limits?: {
     /** Packages a maintainer (not an editor) can add per day. */
     submissionsPerDay?: number;
     /** Repository reads (previews, additions, refreshes) a maintainer can ask for per hour. */
     attemptsPerHour?: number;
     reportsPerDay?: number;
+    /** Reviews written or edited per account and per day. */
+    reviewsPerDay?: number;
   };
 }
 
@@ -107,6 +138,15 @@ const CatalogSchema = z
     packageCount: z.number().int(),
   })
   .openapi('Catalog');
+const RatingSchema = z
+  .object({
+    average: z
+      .number()
+      .nullable()
+      .openapi({ description: 'Mean of the visible ratings (1 to 5), one decimal.' }),
+    count: z.number().int(),
+  })
+  .openapi('Rating');
 const PackageSchema = z
   .object({
     id: z.number().int(),
@@ -133,6 +173,11 @@ const PackageSchema = z
     contents: ContentCountsSchema.openapi({ description: 'What the latest version contains.' }),
     owner: OwnerSchema.nullable().openapi({ description: 'Account that added the package.' }),
     featured: z.boolean(),
+    stars: z.number().int().nullable().openapi({
+      description:
+        'Stars of the GitHub repository at the last check (null outside GitHub, or not checked yet).',
+    }),
+    rating: RatingSchema.openapi({ description: 'Ratings left by Agenteca accounts.' }),
     installCommand: z.string(),
     webUrl: z.string().optional().openapi({ description: 'Page of the package on the web site.' }),
     createdAt: z.string(),
@@ -217,17 +262,89 @@ const PreviewSchema = z
     skipped: z.array(z.object({ ref: z.string(), reason: z.string() })),
   })
   .openapi('Preview');
+const ReportReasonSchema = z.enum(['malicious', 'spam', 'broken', 'license', 'offensive', 'other']);
+const ReviewSchema = z
+  .object({
+    id: z.number().int(),
+    rating: z.number().int().min(1).max(5),
+    body: z.string(),
+    version: z
+      .string()
+      .nullable()
+      .openapi({ description: 'Version of the package when the review was written.' }),
+    author: OwnerSchema,
+    hidden: z
+      .boolean()
+      .openapi({ description: 'Hidden by a moderator: only its author and the moderators see it.' }),
+    createdAt: z.string(),
+    updatedAt: z.string(),
+  })
+  .openapi('Review');
 const ReportSchema = z
   .object({
     id: z.number().int(),
     package: z.object({ id: z.number().int(), name: z.string(), status: PackageStatusSchema }),
-    reason: z.enum(['malicious', 'spam', 'broken', 'license', 'other']),
+    review: ReviewSchema.nullable().openapi({
+      description: 'The review reported, when the report is about a review.',
+    }),
+    reason: ReportReasonSchema,
     details: z.string(),
     status: z.enum(['open', 'dismissed', 'actioned']),
     reporter: z.string().nullable(),
     createdAt: z.string(),
   })
   .openapi('Report');
+const COLLECTION_ICONS = [
+  'code',
+  'pen',
+  'chart',
+  'megaphone',
+  'scale',
+  'school',
+  'briefcase',
+  'palette',
+  'shield',
+  'support',
+  'search',
+  'sparkles',
+] as const;
+const TranslationSchema = z.object({
+  title: z.string().min(1).max(80),
+  description: z.string().max(300).default(''),
+});
+const TranslationsSchema = z
+  .object({
+    fr: TranslationSchema.optional(),
+    es: TranslationSchema.optional(),
+    zh: TranslationSchema.optional(),
+    hi: TranslationSchema.optional(),
+  })
+  .openapi('CollectionTranslations', {
+    description: 'Title and description in the other languages of the site.',
+  });
+const CollectionSchema = z
+  .object({
+    slug: z.string(),
+    title: z.string().openapi({ description: 'Title in English.' }),
+    description: z.string(),
+    translations: TranslationsSchema,
+    icon: z.enum(COLLECTION_ICONS),
+    position: z.number().int(),
+    packageCount: z
+      .number()
+      .int()
+      .openapi({ description: 'Published packages of the collection you can read.' }),
+    preview: z
+      .array(z.object({ id: z.number().int(), name: z.string() }))
+      .openapi({ description: 'The first packages of the collection.' }),
+  })
+  .openapi('Collection');
+const CollectionSlugParam = z.object({
+  slug: z
+    .string()
+    .regex(/^[a-z0-9][a-z0-9-]{0,62}$/)
+    .openapi({ param: { name: 'slug', in: 'path' }, example: 'writing' }),
+});
 const RepositorySchema = z
   .object({
     fullName: z.string(),
@@ -451,7 +568,12 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
       mcpServers: s.mcpServers?.length ?? 0,
     };
   };
-  const packageDto = (pkg: PackageRow, catalogSlug: string): PackageDto => {
+  /** `ratings`: ratings of every package, when a listing already read them. */
+  const packageDto = (
+    pkg: PackageRow,
+    catalogSlug: string,
+    ratings?: Map<number, RatingSummary>,
+  ): PackageDto => {
     const source = pkg.latest_ref ? `${pkg.source}#${pkg.latest_ref}` : pkg.source;
     const latest = latestVersionRow(pkg);
     return {
@@ -472,6 +594,8 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
       contents: countsOf(latest),
       owner: ownerDto(pkg.owner_user_id),
       featured: pkg.featured === 1,
+      stars: pkg.github_stars,
+      rating: ratings ? (ratings.get(pkg.id) ?? { average: null, count: 0 }) : ratingOf(db, pkg.id),
       installCommand: `ahub add ${source}`,
       ...(webUrl ? { webUrl: `${webUrl}/packages/${pkg.id}` } : {}),
       createdAt: pkg.created_at,
@@ -503,7 +627,7 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
     return token;
   };
   /** Checks with GitHub that the current user can write to the repository of the source. */
-  const assertMaintainer = async (c: Context<Env>, source: string): Promise<void> => {
+  const assertMaintainer = async (c: Context<Env>, source: string): Promise<GitHubRepo> => {
     const user = currentUser(c);
     if (!github || !user.login) {
       audit(c, 'package.publish', 'denied', source, { reason: 'no GitHub account' });
@@ -523,6 +647,17 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
       audit(c, 'package.publish', 'denied', repo.fullName, { reason: 'not a maintainer' });
       throw new HttpError(403, 'NOT_MAINTAINER', `you need write access to ${repo.fullName} to add it`);
     }
+    return repo;
+  };
+  /** Stores the GitHub stars of a package; a failure only leaves them for the next refresh. */
+  const updateStars = async (packageId: number, source: string, known?: number): Promise<void> => {
+    let count = known;
+    const stars = options.stars;
+    if (count === undefined && stars) {
+      const repo = repositoryOf(source, stars.host);
+      if (repo) count = await stars.count(repo.owner, repo.repo).catch(() => undefined);
+    }
+    if (count !== undefined) recordStars(db, packageId, count);
   };
   const takeAttempt = (c: Context<Env>): void => {
     if (!attempts.take(`user:${currentUser(c).id}`))
@@ -1074,9 +1209,18 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
             .enum(['true', 'false'])
             .optional()
             .openapi({ description: 'Only the featured packages.' }),
-          sort: z.enum(['relevance', 'updated', 'name']).default('relevance').openapi({
-            description: '`relevance`: best matches first when searching, featured packages first otherwise.',
-          }),
+          collection: z
+            .string()
+            .regex(/^[a-z0-9][a-z0-9-]{0,62}$/)
+            .optional()
+            .openapi({ description: 'Keeps only the packages of this collection.' }),
+          sort: z
+            .enum(['relevance', 'updated', 'name', 'stars', 'rating', 'trending'])
+            .default('relevance')
+            .openapi({
+              description:
+                '`relevance`: best matches first when searching, the order of the collection or featured packages first otherwise. `stars`: most GitHub stars. `rating`: best rated (a mean based on few ratings counts less). `trending`: stars gained over the last week and recent reviews.',
+            }),
           page: z.coerce.number().int().min(1).default(1),
           pageSize: z.coerce.number().int().min(1).max(100).default(20),
         }),
@@ -1095,7 +1239,21 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
       },
     }),
     (c) => {
-      const { q, tool, catalog, tag, featured, sort, page, pageSize } = c.req.valid('query');
+      const { q, tool, catalog, tag, featured, collection, sort, page, pageSize } = c.req.valid('query');
+      let order: Map<number, number> | undefined;
+      if (collection) {
+        const col = db.prepare('SELECT id FROM collections WHERE slug = ?').get(collection) as
+          { id: number } | undefined;
+        order = new Map(
+          col
+            ? (
+                db
+                  .prepare('SELECT package_id, position FROM collection_packages WHERE collection_id = ?')
+                  .all(col.id) as Array<{ package_id: number; position: number }>
+              ).map((r) => [r.package_id, r.position])
+            : [],
+        );
+      }
       const catalogs = (db.prepare('SELECT * FROM catalogs').all() as CatalogRow[]).filter(
         (r) => allowed(c, 'package.read', r) && (!catalog || r.slug === catalog),
       );
@@ -1109,6 +1267,7 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
         if (!slugById.has(r.catalog_id)) return false;
         if (tool && !(JSON.parse(r.tools) as string[]).includes(tool)) return false;
         if (featured === 'true' && r.featured !== 1) return false;
+        if (order && !order.has(r.id)) return false;
         const tags = JSON.parse(r.tags) as string[];
         if (tag && !tags.some((t) => t.toLowerCase() === tag.toLowerCase())) return false;
         const hay =
@@ -1128,12 +1287,31 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
         }
         return n;
       };
+      const ratings = ratingsByPackage(db);
+      const starsOf = (r: PackageRow): number => r.github_stars ?? -1;
+      const byName = (a: PackageRow, b: PackageRow): number => a.name.localeCompare(b.name);
       if (sort === 'updated') rows.sort((a, b) => b.updated_at.localeCompare(a.updated_at));
+      else if (sort === 'stars') rows.sort((a, b) => starsOf(b) - starsOf(a) || byName(a, b));
+      else if (sort === 'rating')
+        rows.sort(
+          (a, b) =>
+            ratingScore(ratings.get(b.id)) - ratingScore(ratings.get(a.id)) ||
+            starsOf(b) - starsOf(a) ||
+            byName(a, b),
+        );
+      else if (sort === 'trending') {
+        const trend = trendScores(db);
+        rows.sort(
+          (a, b) =>
+            (trend.get(b.id) ?? 0) - (trend.get(a.id) ?? 0) || starsOf(b) - starsOf(a) || byName(a, b),
+        );
+      } else if (sort === 'relevance' && terms.length === 0 && order)
+        rows.sort((a, b) => order.get(a.id)! - order.get(b.id)! || byName(a, b));
       else if (sort === 'relevance' && (terms.length > 0 || rows.some((r) => r.featured === 1)))
-        rows.sort((a, b) => score(b) - score(a) || a.name.localeCompare(b.name));
+        rows.sort((a, b) => score(b) - score(a) || byName(a, b));
       const items = rows
         .slice((page - 1) * pageSize, page * pageSize)
-        .map((r) => packageDto(r, slugById.get(r.catalog_id)!));
+        .map((r) => packageDto(r, slugById.get(r.catalog_id)!, ratings));
       return c.json({ items, total: rows.length, page, pageSize }, 200);
     },
   );
@@ -1208,10 +1386,11 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
       const catalog = readableCatalog(c, body.catalog);
       const user = currentUser(c);
       const editor = allowed(c, 'package.publish', catalog);
+      let repo: GitHubRepo | undefined;
       if (!editor) {
         require(c, 'package.submit', catalog);
         takeAttempt(c);
-        await assertMaintainer(c, body.source);
+        repo = await assertMaintainer(c, body.source);
       }
       const insp = await inspectSource(body.source, options.indexer);
       // The same repository is listed once per catalog: adding it again reads it again.
@@ -1271,6 +1450,7 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
         status: review.decision === 'pending' ? 'pending' : 'published',
         ownerUserId: user.id,
       });
+      await updateStars(result.packageId, insp.source, repo?.stars);
       audit(c, 'package.publish', 'success', result.name, {
         catalog: catalog.slug,
         versions: result.versions,
@@ -1325,6 +1505,7 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
       requireManage(c, pkg, catalog, 'package.refresh');
       if (!allowed(c, 'package.publish', catalog)) takeAttempt(c);
       const result = await indexPackage(db, catalog.id, pkg.source, { name: pkg.name }, options.indexer);
+      await updateStars(pkg.id, pkg.source);
       audit(c, 'package.refresh', 'success', pkg.name, { versions: result.versions });
       return c.json(
         {
@@ -1608,7 +1789,8 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
       const rows = db
         .prepare('SELECT * FROM packages WHERE owner_user_id = ? ORDER BY updated_at DESC, id DESC')
         .all(currentUser(c).id) as PackageRow[];
-      return c.json({ items: rows.map((r) => packageDto(r, catalogById(r.catalog_id).slug)) }, 200);
+      const ratings = ratingsByPackage(db);
+      return c.json({ items: rows.map((r) => packageDto(r, catalogById(r.catalog_id).slug, ratings)) }, 200);
     },
   );
 
@@ -1791,8 +1973,21 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
     },
   );
 
+  const reviewDto = (r: ReviewRow): z.infer<typeof ReviewSchema> => ({
+    id: r.id,
+    rating: r.rating,
+    body: r.body,
+    version: r.version,
+    author: ownerDto(r.user_id) ?? { login: null, name: null, avatarUrl: null },
+    hidden: r.hidden === 1,
+    createdAt: r.created_at,
+    updatedAt: r.updated_at,
+  });
+  const reviewById = (id: number): ReviewRow | undefined =>
+    db.prepare('SELECT * FROM reviews WHERE id = ?').get(id) as ReviewRow | undefined;
   const reportDto = (r: ReportRow): z.infer<typeof ReportSchema> => {
     const pkg = packageById(r.package_id);
+    const review = r.review_id === null ? undefined : reviewById(r.review_id);
     const reporter =
       r.user_id === null
         ? undefined
@@ -1800,6 +1995,7 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
     return {
       id: r.id,
       package: { id: pkg.id, name: pkg.name, status: pkg.status },
+      review: review ? reviewDto(review) : null,
       reason: r.reason as z.infer<typeof ReportSchema>['reason'],
       details: r.details,
       status: r.status,
@@ -1822,7 +2018,7 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
           content: {
             'application/json': {
               schema: z.object({
-                reason: z.enum(['malicious', 'spam', 'broken', 'license', 'other']),
+                reason: ReportReasonSchema,
                 details: z.string().max(2000).default(''),
               }),
             },
@@ -1902,6 +2098,442 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
       if (info.changes === 0) throw new HttpError(404, 'NOT_FOUND', 'report not found');
       audit(c, 'report.dismiss', 'success', String(id));
       return c.json(reportDto(db.prepare('SELECT * FROM reports WHERE id = ?').get(id) as ReportRow), 200);
+    },
+  );
+
+  // --- Reviews -------------------------------------------------------------
+
+  const reviewLimiter = new RateLimiter(limits.reviewsPerDay ?? 20, 24 * 60 * 60 * 1000);
+  const isModerator = (c: Context<Env>): boolean => allowed(c, 'report.review');
+  const ReviewIdParam = IdParam;
+
+  app.openapi(
+    createRoute({
+      method: 'get',
+      path: '/api/v1/packages/{id}/reviews',
+      tags: ['Reviews'],
+      summary: 'Ratings and reviews of a package',
+      description:
+        'Most recent first. Reviews hidden by a moderator are left out, except for their author (`mine`) and the moderators.',
+      request: {
+        params: IdParam,
+        query: z.object({
+          page: z.coerce.number().int().min(1).default(1),
+          pageSize: z.coerce.number().int().min(1).max(50).default(10),
+        }),
+      },
+      responses: {
+        200: json(
+          z.object({
+            summary: RatingSchema.extend({
+              distribution: z
+                .array(z.number().int())
+                .length(5)
+                .openapi({ description: 'Number of visible ratings of 1, 2, 3, 4 and 5 stars.' }),
+            }),
+            items: z.array(ReviewSchema),
+            total: z.number().int(),
+            page: z.number().int(),
+            pageSize: z.number().int(),
+            mine: ReviewSchema.nullable().openapi({ description: 'Review of the signed-in account.' }),
+          }),
+          'Reviews',
+        ),
+        404: errors[404],
+      },
+    }),
+    (c) => {
+      const { pkg } = readablePackage(c, c.req.valid('param').id);
+      const { page, pageSize } = c.req.valid('query');
+      const all = isModerator(c);
+      const where = all ? 'package_id = ?' : 'package_id = ? AND hidden = 0';
+      const total = (
+        db.prepare(`SELECT COUNT(*) AS n FROM reviews WHERE ${where}`).get(pkg.id) as { n: number }
+      ).n;
+      const rows = db
+        .prepare(`SELECT * FROM reviews WHERE ${where} ORDER BY updated_at DESC, id DESC LIMIT ? OFFSET ?`)
+        .all(pkg.id, pageSize, (page - 1) * pageSize) as ReviewRow[];
+      const distribution = [0, 0, 0, 0, 0];
+      for (const r of db
+        .prepare(
+          'SELECT rating, COUNT(*) AS n FROM reviews WHERE package_id = ? AND hidden = 0 GROUP BY rating',
+        )
+        .all(pkg.id) as Array<{ rating: number; n: number }>)
+        distribution[r.rating - 1] = r.n;
+      const user = c.get('user');
+      const mine = user
+        ? (db.prepare('SELECT * FROM reviews WHERE package_id = ? AND user_id = ?').get(pkg.id, user.id) as
+            ReviewRow | undefined)
+        : undefined;
+      return c.json(
+        {
+          summary: { ...ratingOf(db, pkg.id), distribution },
+          items: rows.map(reviewDto),
+          total,
+          page,
+          pageSize,
+          mine: mine ? reviewDto(mine) : null,
+        },
+        200,
+      );
+    },
+  );
+
+  app.openapi(
+    createRoute({
+      method: 'put',
+      path: '/api/v1/packages/{id}/reviews/mine',
+      tags: ['Reviews'],
+      summary: 'Rates a package, with an optional review (signed in)',
+      description:
+        'One review per account and package: sending it again replaces it. The maintainer of a package cannot rate it.',
+      security,
+      request: {
+        params: IdParam,
+        body: {
+          required: true,
+          content: {
+            'application/json': {
+              schema: z.object({
+                rating: z.number().int().min(1).max(5),
+                body: z.string().max(2000).default(''),
+              }),
+            },
+          },
+        },
+      },
+      responses: {
+        200: json(ReviewSchema, 'Review saved'),
+        400: errors[400],
+        401: errors[401],
+        403: errors[403],
+        404: errors[404],
+        422: errors[422],
+        429: errors[429],
+      },
+    }),
+    (c) => {
+      const user = currentUser(c);
+      const { pkg } = readablePackage(c, c.req.valid('param').id);
+      if (pkg.owner_user_id === user.id)
+        throw new HttpError(403, 'OWN_PACKAGE', 'you cannot rate a package you added');
+      if (pkg.status !== 'published')
+        throw new HttpError(422, 'NOT_PUBLISHED', 'only published packages can be rated');
+      if (!reviewLimiter.take(`user:${user.id}`))
+        throw new HttpError(429, 'RATE_LIMITED', 'too many reviews today; try again tomorrow');
+      const body = c.req.valid('json');
+      const now = new Date().toISOString();
+      db.prepare(
+        `INSERT INTO reviews (package_id, user_id, rating, body, version, created_at, updated_at)
+         VALUES (@pkg, @user, @rating, @body, @version, @now, @now)
+         ON CONFLICT (package_id, user_id) DO UPDATE SET
+           rating = excluded.rating, body = excluded.body, version = excluded.version, updated_at = excluded.updated_at`,
+      ).run({
+        pkg: pkg.id,
+        user: user.id,
+        rating: body.rating,
+        body: body.body.trim(),
+        version: pkg.latest_version,
+        now,
+      });
+      audit(c, 'review.save', 'success', pkg.name, { rating: body.rating });
+      const row = db
+        .prepare('SELECT * FROM reviews WHERE package_id = ? AND user_id = ?')
+        .get(pkg.id, user.id) as ReviewRow;
+      return c.json(reviewDto(row), 200);
+    },
+  );
+
+  app.openapi(
+    createRoute({
+      method: 'delete',
+      path: '/api/v1/packages/{id}/reviews/mine',
+      tags: ['Reviews'],
+      summary: 'Deletes the review of the signed-in account',
+      security,
+      request: { params: IdParam },
+      responses: {
+        200: json(z.object({ ok: z.literal(true) }), 'Review deleted'),
+        401: errors[401],
+        404: errors[404],
+      },
+    }),
+    (c) => {
+      const user = currentUser(c);
+      const { pkg } = readablePackage(c, c.req.valid('param').id);
+      const info = db
+        .prepare('DELETE FROM reviews WHERE package_id = ? AND user_id = ?')
+        .run(pkg.id, user.id);
+      if (info.changes === 0) throw new HttpError(404, 'NOT_FOUND', 'you have not reviewed this package');
+      audit(c, 'review.delete', 'success', pkg.name);
+      return c.json({ ok: true as const }, 200);
+    },
+  );
+
+  app.openapi(
+    createRoute({
+      method: 'post',
+      path: '/api/v1/reviews/{id}/reports',
+      tags: ['Moderation'],
+      summary: 'Reports a review to the moderators (signed in)',
+      security,
+      request: {
+        params: ReviewIdParam,
+        body: {
+          required: true,
+          content: {
+            'application/json': {
+              schema: z.object({ reason: ReportReasonSchema, details: z.string().max(2000).default('') }),
+            },
+          },
+        },
+      },
+      responses: {
+        201: json(z.object({ id: z.number().int() }), 'Report recorded'),
+        400: errors[400],
+        401: errors[401],
+        404: errors[404],
+        429: errors[429],
+      },
+    }),
+    (c) => {
+      const user = currentUser(c);
+      const review = reviewById(c.req.valid('param').id);
+      if (!review || (review.hidden === 1 && !isModerator(c)))
+        throw new HttpError(404, 'NOT_FOUND', 'review not found');
+      readablePackage(c, review.package_id);
+      if (!reportLimiter.take(`user:${user.id}`))
+        throw new HttpError(429, 'RATE_LIMITED', 'too many reports today; try again tomorrow');
+      const body = c.req.valid('json');
+      const info = db
+        .prepare(
+          'INSERT INTO reports (package_id, review_id, user_id, reason, details, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+        )
+        .run(
+          review.package_id,
+          review.id,
+          user.id,
+          body.reason,
+          body.details.trim(),
+          new Date().toISOString(),
+        );
+      audit(c, 'review.report', 'success', String(review.id), { reason: body.reason });
+      return c.json({ id: Number(info.lastInsertRowid) }, 201);
+    },
+  );
+
+  app.openapi(
+    createRoute({
+      method: 'patch',
+      path: '/api/v1/reviews/{id}',
+      tags: ['Moderation'],
+      summary: 'Hides or shows a review (administrator)',
+      description: 'Hiding a review closes the open reports about it.',
+      security,
+      request: {
+        params: ReviewIdParam,
+        body: {
+          required: true,
+          content: { 'application/json': { schema: z.object({ hidden: z.boolean() }) } },
+        },
+      },
+      responses: {
+        200: json(ReviewSchema, 'Review updated'),
+        400: errors[400],
+        401: errors[401],
+        403: errors[403],
+        404: errors[404],
+      },
+    }),
+    (c) => {
+      require(c, 'report.review');
+      const id = c.req.valid('param').id;
+      const { hidden } = c.req.valid('json');
+      const now = new Date().toISOString();
+      const info = db.transaction(() => {
+        const changed = db.prepare('UPDATE reviews SET hidden = ? WHERE id = ?').run(hidden ? 1 : 0, id);
+        if (hidden)
+          db.prepare(
+            "UPDATE reports SET status = 'actioned', closed_at = ? WHERE review_id = ? AND status = 'open'",
+          ).run(now, id);
+        return changed;
+      })();
+      if (info.changes === 0) throw new HttpError(404, 'NOT_FOUND', 'review not found');
+      audit(c, hidden ? 'review.hide' : 'review.show', 'success', String(id));
+      return c.json(reviewDto(reviewById(id)!), 200);
+    },
+  );
+
+  // --- Collections ---------------------------------------------------------
+
+  const CollectionDetailSchema = CollectionSchema.extend({
+    packages: z
+      .array(z.object({ id: z.number().int(), name: z.string() }))
+      .openapi({ description: 'Published packages of the collection, in its order.' }),
+  }).openapi('CollectionDetail');
+  const collectionDto = (c: Context<Env>, row: CollectionRow): z.infer<typeof CollectionDetailSchema> => {
+    const readable = new Set(
+      (db.prepare('SELECT * FROM catalogs').all() as CatalogRow[])
+        .filter((r) => allowed(c, 'package.read', r))
+        .map((r) => r.id),
+    );
+    const packages = (
+      db
+        .prepare(
+          "SELECT p.id, p.name, p.catalog_id FROM collection_packages cp JOIN packages p ON p.id = cp.package_id WHERE cp.collection_id = ? AND p.status = 'published' ORDER BY cp.position, p.name",
+        )
+        .all(row.id) as Array<{ id: number; name: string; catalog_id: number }>
+    )
+      .filter((p) => readable.has(p.catalog_id))
+      .map(({ id, name }) => ({ id, name }));
+    return {
+      slug: row.slug,
+      title: row.title,
+      description: row.description,
+      translations: JSON.parse(row.translations) as z.infer<typeof TranslationsSchema>,
+      icon: (COLLECTION_ICONS as readonly string[]).includes(row.icon)
+        ? (row.icon as (typeof COLLECTION_ICONS)[number])
+        : 'sparkles',
+      position: row.position,
+      packageCount: packages.length,
+      preview: packages.slice(0, 4),
+      packages,
+    };
+  };
+  const collectionBySlug = (slug: string): CollectionRow | undefined =>
+    db.prepare('SELECT * FROM collections WHERE slug = ?').get(slug) as CollectionRow | undefined;
+
+  app.openapi(
+    createRoute({
+      method: 'get',
+      path: '/api/v1/collections',
+      tags: ['Collections'],
+      summary: 'Collections of packages chosen by the Agenteca team, by profession or use',
+      responses: { 200: json(z.object({ items: z.array(CollectionSchema) }), 'Collections') },
+    }),
+    (c) => {
+      const rows = db.prepare('SELECT * FROM collections ORDER BY position, title').all() as CollectionRow[];
+      return c.json(
+        {
+          items: rows.map((r) => {
+            const { packages: _all, ...rest } = collectionDto(c, r);
+            return rest;
+          }),
+        },
+        200,
+      );
+    },
+  );
+
+  app.openapi(
+    createRoute({
+      method: 'get',
+      path: '/api/v1/collections/{slug}',
+      tags: ['Collections'],
+      summary: 'A collection and its packages',
+      request: { params: CollectionSlugParam },
+      responses: { 200: json(CollectionDetailSchema, 'Collection'), 404: errors[404] },
+    }),
+    (c) => {
+      const row = collectionBySlug(c.req.valid('param').slug);
+      if (!row) throw new HttpError(404, 'NOT_FOUND', 'collection not found');
+      return c.json(collectionDto(c, row), 200);
+    },
+  );
+
+  app.openapi(
+    createRoute({
+      method: 'put',
+      path: '/api/v1/collections/{slug}',
+      tags: ['Collections'],
+      summary: 'Creates or replaces a collection (administrator)',
+      description: '`packages` lists the package ids in the order shown.',
+      security,
+      request: {
+        params: CollectionSlugParam,
+        body: {
+          required: true,
+          content: {
+            'application/json': {
+              schema: z.object({
+                title: z.string().min(1).max(80),
+                description: z.string().max(300).default(''),
+                translations: TranslationsSchema.default({}),
+                icon: z.enum(COLLECTION_ICONS).default('sparkles'),
+                position: z.number().int().min(0).max(1000).default(0),
+                packages: z.array(z.number().int().positive()).max(200).default([]),
+              }),
+            },
+          },
+        },
+      },
+      responses: {
+        200: json(CollectionDetailSchema, 'Collection saved'),
+        400: errors[400],
+        401: errors[401],
+        403: errors[403],
+        422: errors[422],
+      },
+    }),
+    (c) => {
+      require(c, 'collection.manage');
+      const { slug } = c.req.valid('param');
+      const body = c.req.valid('json');
+      const ids = [...new Set(body.packages)];
+      const unknown = ids.filter((id) => !db.prepare('SELECT 1 FROM packages WHERE id = ?').get(id));
+      if (unknown.length > 0)
+        throw new HttpError(422, 'UNKNOWN_PACKAGE', `unknown package ids: ${unknown.join(', ')}`);
+      const now = new Date().toISOString();
+      db.transaction(() => {
+        db.prepare(
+          `INSERT INTO collections (slug, title, description, translations, icon, position, created_at, updated_at)
+           VALUES (@slug, @title, @description, @translations, @icon, @position, @now, @now)
+           ON CONFLICT (slug) DO UPDATE SET title = excluded.title, description = excluded.description,
+             translations = excluded.translations, icon = excluded.icon, position = excluded.position,
+             updated_at = excluded.updated_at`,
+        ).run({
+          slug,
+          title: body.title.trim(),
+          description: body.description.trim(),
+          translations: JSON.stringify(body.translations),
+          icon: body.icon,
+          position: body.position,
+          now,
+        });
+        const id = collectionBySlug(slug)!.id;
+        db.prepare('DELETE FROM collection_packages WHERE collection_id = ?').run(id);
+        const insert = db.prepare(
+          'INSERT INTO collection_packages (collection_id, package_id, position) VALUES (?, ?, ?)',
+        );
+        ids.forEach((pkgId, i) => insert.run(id, pkgId, i));
+      })();
+      audit(c, 'collection.save', 'success', slug, { packages: ids.length });
+      return c.json(collectionDto(c, collectionBySlug(slug)!), 200);
+    },
+  );
+
+  app.openapi(
+    createRoute({
+      method: 'delete',
+      path: '/api/v1/collections/{slug}',
+      tags: ['Collections'],
+      summary: 'Deletes a collection (administrator)',
+      security,
+      request: { params: CollectionSlugParam },
+      responses: {
+        200: json(z.object({ ok: z.literal(true) }), 'Collection deleted'),
+        401: errors[401],
+        403: errors[403],
+        404: errors[404],
+      },
+    }),
+    (c) => {
+      require(c, 'collection.manage');
+      const { slug } = c.req.valid('param');
+      const info = db.prepare('DELETE FROM collections WHERE slug = ?').run(slug);
+      if (info.changes === 0) throw new HttpError(404, 'NOT_FOUND', 'collection not found');
+      audit(c, 'collection.delete', 'success', slug);
+      return c.json({ ok: true as const }, 200);
     },
   );
 

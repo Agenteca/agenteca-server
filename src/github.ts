@@ -31,6 +31,8 @@ export interface GitHubRepo {
   pushedAt: string | null;
   canPush: boolean;
   isAdmin: boolean;
+  /** Stars of the repository (undefined when GitHub does not give them). */
+  stars?: number;
 }
 
 export class GitHubError extends Error {
@@ -130,6 +132,7 @@ export class GitHubClient {
       canPush:
         r.permissions?.push === true || r.permissions?.maintain === true || r.permissions?.admin === true,
       isAdmin: r.permissions?.admin === true,
+      ...(typeof r.stargazers_count === 'number' ? { stars: r.stargazers_count } : {}),
     };
   }
 
@@ -162,7 +165,66 @@ interface RawRepo {
   private?: boolean;
   fork?: boolean;
   pushed_at?: string | null;
+  stargazers_count?: number;
   permissions?: { admin?: boolean; maintain?: boolean; push?: boolean };
+}
+
+export interface GitHubStarsOptions {
+  /** Token of the server (no scope needed): 5,000 requests per hour. */
+  token?: string;
+  /** Without a token, the OAuth App credentials raise the limit too; without either, 60 requests per hour. */
+  clientId?: string;
+  clientSecret?: string;
+  apiUrl?: string;
+  fetch?: typeof fetch;
+}
+
+/**
+ * Reads the number of stars of public repositories, with the credentials of the server (never
+ * those of a user). A rate limit stops the round: the next one resumes where it stopped.
+ */
+export class GitHubStars {
+  private readonly fetch: typeof fetch;
+  private readonly apiUrl: string;
+
+  constructor(private readonly options: GitHubStarsOptions = {}) {
+    this.fetch = options.fetch ?? fetch;
+    this.apiUrl = (options.apiUrl ?? 'https://api.github.com').replace(/\/+$/, '');
+  }
+
+  /** Host of the repositories this reader knows (`github.com` for the public API). */
+  get host(): string {
+    const api = new URL(this.apiUrl);
+    return api.host === 'api.github.com' ? 'github.com' : api.host;
+  }
+
+  /** Stars of `owner/repo`; undefined when the repository does not exist or is private. */
+  async count(owner: string, repo: string): Promise<number | undefined> {
+    const headers: Record<string, string> = {
+      accept: 'application/vnd.github+json',
+      'x-github-api-version': '2022-11-28',
+      'user-agent': 'agenteca-server',
+    };
+    const { token, clientId, clientSecret } = this.options;
+    if (token) headers.authorization = `Bearer ${token}`;
+    else if (clientId && clientSecret)
+      headers.authorization = `Basic ${Buffer.from(`${clientId}:${clientSecret}`).toString('base64')}`;
+    let res: Response;
+    try {
+      res = await this.fetch(
+        `${this.apiUrl}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`,
+        { headers },
+      );
+    } catch (e) {
+      throw new GitHubError('GITHUB_UNAVAILABLE', `GitHub unreachable: ${(e as Error).message}`);
+    }
+    if (res.status === 404 || res.status === 451) return undefined;
+    if (res.status === 403 || res.status === 429 || res.status >= 500)
+      throw new GitHubError('GITHUB_UNAVAILABLE', `GitHub answered ${res.status}`);
+    const body = (await res.json().catch(() => ({}))) as { stargazers_count?: unknown; private?: unknown };
+    if (body.private === true || typeof body.stargazers_count !== 'number') return undefined;
+    return body.stargazers_count;
+  }
 }
 
 /** GitHub tokens of the open sessions, in memory only. */

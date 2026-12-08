@@ -46,7 +46,8 @@ On first start, the server creates an administrator account. Without `AGENTECA_A
 | `AGENTECA_WEB_URL` | none | Address of the web site; package objects then carry a `webUrl` link |
 | `AGENTECA_GITHUB_CLIENT_ID`, `AGENTECA_GITHUB_CLIENT_SECRET` | none | GitHub OAuth App for sign-in with GitHub (both or neither) |
 | `AGENTECA_ADMIN_GITHUB` | none | Comma-separated GitHub logins that get the administrator role |
-| `AGENTECA_REFRESH_HOURS` | `6` | How often every package is read again for new tags; `0` turns it off |
+| `AGENTECA_REFRESH_HOURS` | `6` | How often every package is read again for new tags and GitHub stars; `0` turns it off |
+| `AGENTECA_GITHUB_TOKEN` | none | Token of the server, without any scope, used to read the stars of public repositories (5,000 requests per hour). Without it, the OAuth App credentials are used, or no credentials at all (60 requests per hour) |
 
 Put the server behind a TLS proxy: it does not handle HTTPS itself, and tokens travel in the `Authorization` header.
 
@@ -97,6 +98,13 @@ Three roles, free of charge: **reader**, **editor** (publishes any repository), 
 Any account signed in with GitHub can also add, to a public catalog, the **public GitHub repositories it can write to** (checked with GitHub when the package is added). A package is published as soon as one of its versions passes the security scan; when none does, it stays `blocked` and only its maintainer sees it, with the findings. The maintainer edits the description, tags and tools, refreshes and deletes the package. Limits: 20 new packages per account per day, 30 repository reads per hour.
 
 Anyone signed in can **report** a package. Administrators review reports (`GET /api/v1/reports`), take a package down (`POST /api/v1/packages/{id}/remove`, with a reason its maintainer sees) or put it back. A package taken down stays down across refreshes, and its maintainer cannot delete it to add it again.
+
+### Stars, ratings and collections
+
+- **GitHub stars** are read when a package is added or refreshed, then every `AGENTECA_REFRESH_HOURS` hours (and 30 seconds after the server starts), with the credentials of the server, never those of a user. A daily point is kept for 90 days to compute the trend.
+- **Ratings and reviews**: any signed-in account rates a package from 1 to 5 stars, with an optional text (`PUT /api/v1/packages/{id}/reviews/mine`); one review per account and package; the maintainer of a package cannot rate it. Reviews can be reported (`POST /api/v1/reviews/{id}/reports`) and hidden by an administrator (`PATCH /api/v1/reviews/{id}`).
+- **Sorting**: `GET /api/v1/packages?sort=stars|rating|trending`. The rating order pulls each mean towards 3.5 as if it had two more ratings, so that a single review does not come first. The trend adds the stars gained over the last week and three points per review of the last two weeks.
+- **Collections** by profession or use, managed by administrators (`PUT /api/v1/collections/{slug}`, with titles in the languages of the site), listed by `GET /api/v1/collections`; `GET /api/v1/packages?collection=<slug>` lists their packages.
 
 New version tags are picked up every `AGENTECA_REFRESH_HOURS` hours, or at once with `POST /api/v1/packages/{id}/refresh`. A new version that the scan blocks is not published: the previous one stays the latest, and its files stay readable only by the maintainers.
 

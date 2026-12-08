@@ -34,6 +34,8 @@ export type Action =
   | 'package.submit'
   | 'package.delete'
   | 'report.review'
+  /** Create and edit the collections shown on the home page of the site. */
+  | 'collection.manage'
   | 'user.manage';
 
 /** Authentication: resolves the user of a request. The premium edition plugs OIDC and SAML into it. */
@@ -121,6 +123,7 @@ export const defaultAccessPolicy: AccessPolicy = {
         return effective >= RANK.admin;
       case 'catalog.create':
       case 'report.review':
+      case 'collection.manage':
       case 'user.manage':
         return global >= RANK.admin;
     }

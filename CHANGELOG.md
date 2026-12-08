@@ -14,6 +14,11 @@ This project follows [Semantic Versioning](https://semver.org/) and the
 - Automatic refresh of every package (`AGENTECA_REFRESH_HOURS`, 6 hours by default).
 - Package objects carry `owner`, `scan`, `contents` (counts), `featured`, `statusReason`, `createdAt`, and `webUrl` when `AGENTECA_WEB_URL` is set. Versions carry their `readme`. Search accepts `tag`, `featured` and `sort`.
 - Database migration 3 (GitHub accounts, package owners and moderation, reports).
+- GitHub stars of each package (`stars`), read with the credentials of the server (`AGENTECA_GITHUB_TOKEN`, optional) and kept as a daily history for the trend.
+- Ratings and reviews (`GET /api/v1/packages/{id}/reviews`, `PUT` and `DELETE /api/v1/packages/{id}/reviews/mine`); package objects carry `rating`. Reviews can be reported and hidden by an administrator.
+- Search sorts by `stars`, `rating` and `trending`, and filters by `collection`.
+- Collections of packages by profession or use (`GET /api/v1/collections`, `GET`, `PUT` and `DELETE /api/v1/collections/{slug}`), with translated titles; new access action `collection.manage`.
+- Database migration 4 (stars and their history, reviews, collections).
 
 - `POST /api/v1/packages` accepts `tools`: the compatible tools of a package that does not declare them (for example a native plugin of a single tool). They are kept when the package is refreshed (database migration 2).
 

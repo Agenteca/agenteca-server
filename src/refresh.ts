@@ -1,5 +1,7 @@
 import type { Db, PackageRow } from './db.js';
+import type { GitHubStars } from './github.js';
 import { indexPackage, type IndexerOptions } from './indexer.js';
+import { refreshStars } from './stats.js';
 
 export interface RefreshReport {
   refreshed: number;
@@ -31,33 +33,55 @@ export async function refreshAll(db: Db, opts: IndexerOptions = {}, limit = 500)
   return report;
 }
 
-/** Runs `refreshAll` every `intervalMs`; returns a function that stops it. Rounds never overlap. */
+/**
+ * Runs `refreshAll` every `intervalMs`, then reads the GitHub stars again when `stars` is given
+ * (also shortly after starting, so that a new server shows them). Returns a function that stops
+ * it. Rounds never overlap.
+ */
 export function startRefreshLoop(
   db: Db,
   opts: IndexerOptions,
   intervalMs: number,
   log: (line: string) => void = (l) => process.stdout.write(`${l}\n`),
+  stars?: GitHubStars,
+  firstStarsAfterMs = 30_000,
 ): () => void {
   let running = false;
-  const timer = setInterval(() => {
+  const exclusive = (job: () => Promise<void>): void => {
     if (running) return;
     running = true;
-    refreshAll(db, opts)
-      .then((r) => {
-        log(
-          JSON.stringify({
-            refresh: { refreshed: r.refreshed, failed: r.failed.length, at: new Date().toISOString() },
-          }),
-        );
-        for (const f of r.failed) log(JSON.stringify({ refreshFailed: f }));
-      })
+    job()
       .catch((e: unknown) =>
         log(JSON.stringify({ refreshError: e instanceof Error ? e.message : String(e) })),
       )
       .finally(() => {
         running = false;
       });
-  }, intervalMs);
+  };
+  const starsRound = async (): Promise<void> => {
+    if (!stars) return;
+    const s = await refreshStars(db, stars);
+    log(JSON.stringify({ stars: { ...s, at: new Date().toISOString() } }));
+  };
+  const timer = setInterval(
+    () =>
+      exclusive(async () => {
+        const r = await refreshAll(db, opts);
+        log(
+          JSON.stringify({
+            refresh: { refreshed: r.refreshed, failed: r.failed.length, at: new Date().toISOString() },
+          }),
+        );
+        for (const f of r.failed) log(JSON.stringify({ refreshFailed: f }));
+        await starsRound();
+      }),
+    intervalMs,
+  );
   timer.unref();
-  return () => clearInterval(timer);
+  const first = stars ? setTimeout(() => exclusive(starsRound), firstStarsAfterMs) : undefined;
+  first?.unref();
+  return () => {
+    clearInterval(timer);
+    if (first) clearTimeout(first);
+  };
 }

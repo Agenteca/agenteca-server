@@ -6,6 +6,7 @@ import { createApp } from './app.js';
 import { bootstrapAdmin } from './auth.js';
 import { openDb } from './db.js';
 import { loadExtensions } from './extensions.js';
+import { GitHubStars } from './github.js';
 import { startRefreshLoop } from './refresh.js';
 
 /**
@@ -13,6 +14,7 @@ import { startRefreshLoop } from './refresh.js';
  *   PORT (8080), HOST (0.0.0.0), AGENTECA_DATA_DIR (./data), AGENTECA_PUBLIC_URL, AGENTECA_WEB_URL,
  *   AGENTECA_ADMIN_EMAIL, AGENTECA_ADMIN_PASSWORD (first start only),
  *   AGENTECA_GITHUB_CLIENT_ID, AGENTECA_GITHUB_CLIENT_SECRET, AGENTECA_ADMIN_GITHUB (sign-in with GitHub),
+ *   AGENTECA_GITHUB_TOKEN (optional token of the server, no scope: reads the stars of the repositories),
  *   AGENTECA_REFRESH_HOURS (6; 0 turns the automatic refresh off).
  */
 async function main(): Promise<void> {
@@ -42,10 +44,16 @@ async function main(): Promise<void> {
   const { AGENTECA_GITHUB_CLIENT_ID: clientId, AGENTECA_GITHUB_CLIENT_SECRET: clientSecret } = process.env;
   if (Boolean(clientId) !== Boolean(clientSecret))
     throw new Error('AGENTECA_GITHUB_CLIENT_ID and AGENTECA_GITHUB_CLIENT_SECRET go together');
+  // Stars are public data: read with the token of the server, or the OAuth App, or without either (60/h).
+  const stars = new GitHubStars({
+    ...(process.env.AGENTECA_GITHUB_TOKEN ? { token: process.env.AGENTECA_GITHUB_TOKEN } : {}),
+    ...(clientId && clientSecret ? { clientId, clientSecret } : {}),
+  });
   const app = createApp({
     db,
     extensions,
     indexer,
+    stars,
     ...(process.env.AGENTECA_PUBLIC_URL ? { publicUrl: process.env.AGENTECA_PUBLIC_URL } : {}),
     ...(process.env.AGENTECA_WEB_URL ? { webUrl: process.env.AGENTECA_WEB_URL } : {}),
     ...(clientId && clientSecret
@@ -63,7 +71,9 @@ async function main(): Promise<void> {
   });
   const refreshHours = Number(process.env.AGENTECA_REFRESH_HOURS ?? 6);
   const stopRefresh =
-    refreshHours > 0 ? startRefreshLoop(db, indexer, refreshHours * 60 * 60 * 1000) : () => undefined;
+    refreshHours > 0
+      ? startRefreshLoop(db, indexer, refreshHours * 60 * 60 * 1000, undefined, stars)
+      : () => undefined;
   const port = Number(process.env.PORT ?? 8080);
   const hostname = process.env.HOST ?? '0.0.0.0';
   const server = serve({ fetch: app.fetch, port, hostname }, () => {

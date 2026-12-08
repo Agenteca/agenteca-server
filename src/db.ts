@@ -134,6 +134,51 @@ export const MIGRATIONS: string[] = [
   );
   CREATE INDEX idx_reports_status ON reports(status);
   `,
+  // 4: GitHub stars and their history (trends), ratings and reviews, collections by profession.
+  `
+  ALTER TABLE packages ADD COLUMN github_stars INTEGER;
+  ALTER TABLE packages ADD COLUMN github_stars_at TEXT;
+  CREATE TABLE package_star_history (
+    package_id INTEGER NOT NULL REFERENCES packages(id) ON DELETE CASCADE,
+    day TEXT NOT NULL,
+    stars INTEGER NOT NULL,
+    PRIMARY KEY (package_id, day)
+  );
+
+  CREATE TABLE reviews (
+    id INTEGER PRIMARY KEY,
+    package_id INTEGER NOT NULL REFERENCES packages(id) ON DELETE CASCADE,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    rating INTEGER NOT NULL CHECK (rating BETWEEN 1 AND 5),
+    body TEXT NOT NULL DEFAULT '',
+    version TEXT,
+    hidden INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    UNIQUE (package_id, user_id)
+  );
+  CREATE INDEX idx_reviews_package ON reviews(package_id, hidden);
+  ALTER TABLE reports ADD COLUMN review_id INTEGER REFERENCES reviews(id) ON DELETE CASCADE;
+
+  CREATE TABLE collections (
+    id INTEGER PRIMARY KEY,
+    slug TEXT NOT NULL UNIQUE,
+    title TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    translations TEXT NOT NULL DEFAULT '{}',
+    icon TEXT NOT NULL DEFAULT 'sparkles',
+    position INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );
+  CREATE TABLE collection_packages (
+    collection_id INTEGER NOT NULL REFERENCES collections(id) ON DELETE CASCADE,
+    package_id INTEGER NOT NULL REFERENCES packages(id) ON DELETE CASCADE,
+    position INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (collection_id, package_id)
+  );
+  CREATE INDEX idx_collection_packages_package ON collection_packages(package_id);
+  `,
 ];
 
 /** Opens the database (file or `:memory:`) and applies the missing migrations. */
@@ -196,6 +241,9 @@ export interface PackageRow {
   owner_user_id: number | null;
   featured: number;
   refreshed_at: string | null;
+  /** Stars of the GitHub repository at the last check (null: not on GitHub, or not checked yet). */
+  github_stars: number | null;
+  github_stars_at: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -216,6 +264,35 @@ export interface ReportRow {
   status: 'open' | 'dismissed' | 'actioned';
   created_at: string;
   closed_at: string | null;
+  /** Set when the report is about a review of the package rather than the package itself. */
+  review_id: number | null;
+}
+
+export interface ReviewRow {
+  id: number;
+  package_id: number;
+  user_id: number;
+  rating: number;
+  body: string;
+  /** Latest version of the package when the review was written. */
+  version: string | null;
+  /** Hidden by a moderator: only its author and the moderators still see it. */
+  hidden: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CollectionRow {
+  id: number;
+  slug: string;
+  title: string;
+  description: string;
+  /** JSON object: language code → { title, description }. */
+  translations: string;
+  icon: string;
+  position: number;
+  created_at: string;
+  updated_at: string;
 }
 
 export interface VersionRow {
