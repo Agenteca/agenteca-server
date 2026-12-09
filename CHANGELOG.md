@@ -7,6 +7,7 @@ This project follows [Semantic Versioning](https://semver.org/) and the
 
 ### Added
 
+- OpenCode among the tools (`opencode`): packages that do not state their tools are listed for it too, and install counts accept it.
 - Sign-in with GitHub (`GET /api/v1/auth/providers`, `POST /api/v1/auth/github`), without any GitHub scope and without storing a personal address. `AGENTECA_ADMIN_GITHUB` names the administrators.
 - Maintainers add the public GitHub repositories they can write to (`POST /api/v1/packages`, checked with GitHub), with a preview that writes nothing (`dryRun`). Limits per account.
 - `GET /api/v1/me/packages`, `GET /api/v1/me/github/repositories`, `PATCH /api/v1/packages/{id}` (description, tags, tools; `featured` for administrators), `GET /api/v1/tags`.

@@ -170,7 +170,8 @@
           "claude",
           "codex",
           "copilot",
-          "cursor"
+          "cursor",
+          "opencode"
         ]
       },
       "PackageStatus": {

@@ -132,7 +132,7 @@ describe('catalogue', () => {
       name: 'solo',
       latestVersion: 'main',
       source: 'acme/solo',
-      tools: ['claude', 'codex', 'copilot', 'cursor'],
+      tools: ['claude', 'codex', 'copilot', 'cursor', 'opencode'],
     });
   });
 

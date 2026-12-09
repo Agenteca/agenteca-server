@@ -109,7 +109,7 @@ class HttpError extends Error {
 
 const ErrorSchema = z.object({ error: z.object({ code: z.string(), message: z.string() }) }).openapi('Error');
 const RoleSchema = z.enum(['admin', 'editor', 'reader']).openapi('Role');
-const ToolSchema = z.enum(['claude', 'codex', 'copilot', 'cursor']).openapi('Tool');
+const ToolSchema = z.enum(['claude', 'codex', 'copilot', 'cursor', 'opencode']).openapi('Tool');
 const UserSchema = z
   .object({
     id: z.number().int(),
