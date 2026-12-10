@@ -6,6 +6,7 @@ import {
   git,
   hasBlocking,
   inspectPackage,
+  isVirtualFile,
   lsRemote,
   parseDepString,
   type ProjectContext,
@@ -118,6 +119,67 @@ async function readReadme(
   }
 }
 
+const LICENSE_FILE = /^(licen[cs]e|copying)(\.md|\.txt|\.markdown)?$/i;
+const LICENSE_MAX = 128 * 1024;
+
+/** SPDX identifier of a license text, for the licenses whose wording is unambiguous; `null` otherwise. */
+export function detectLicense(text: string): string | null {
+  const t = text.replace(/\s+/g, ' ');
+  if (/Apache License,? Version 2\.0/i.test(t)) return 'Apache-2.0';
+  if (/GNU AFFERO GENERAL PUBLIC LICENSE Version 3/i.test(t)) return 'AGPL-3.0';
+  if (/GNU LESSER GENERAL PUBLIC LICENSE Version 3/i.test(t)) return 'LGPL-3.0';
+  if (/GNU GENERAL PUBLIC LICENSE Version 3/i.test(t)) return 'GPL-3.0';
+  if (/GNU GENERAL PUBLIC LICENSE Version 2/i.test(t)) return 'GPL-2.0';
+  if (/Mozilla Public License,? (Version )?2\.0/i.test(t)) return 'MPL-2.0';
+  if (
+    /Permission is hereby granted, free of charge, to any person obtaining a copy/i.test(t) &&
+    /The above copyright notice and this permission notice shall be included/i.test(t)
+  )
+    return 'MIT';
+  if (/Permission to use, copy, modify, and\/or distribute this software for any purpose/i.test(t))
+    return 'ISC';
+  if (/Redistribution and use in source and binary forms/i.test(t))
+    return /Neither the name/i.test(t) ? 'BSD-3-Clause' : 'BSD-2-Clause';
+  if (/This is free and unencumbered software released into the public domain/i.test(t)) return 'Unlicense';
+  if (/CC0 1\.0 Universal/i.test(t)) return 'CC0-1.0';
+  return null;
+}
+
+/**
+ * License of a package that does not declare one: the license file of its folder, failing that
+ * the one at the root of its repository. Read from the local mirror; nothing is executed.
+ */
+async function readLicense(
+  ref: DepRef,
+  ctx: ProjectContext,
+  commit: string | undefined,
+): Promise<string | null> {
+  if (!commit) return null;
+  try {
+    const dir = await ensureMirror(repoLocation(ref, ctx.git), ctx.git, false);
+    const folder = ref.virtualPath ? ref.virtualPath.replace(/\/+$/, '') : '';
+    // A virtual file (an agent or prompt file) is covered by the license of its folder.
+    const base = folder && isVirtualFile(folder) ? folder.split('/').slice(0, -1).join('/') : folder;
+    for (const prefix of base ? [`${base}/`, ''] : ['']) {
+      const names = (await git(['--git-dir', dir, 'ls-tree', '--name-only', commit, prefix || '.']))
+        .split('\n')
+        .map((n) => n.slice(prefix.length))
+        .filter((n) => LICENSE_FILE.test(n))
+        .sort();
+      for (const name of names) {
+        const text = await git(['--git-dir', dir, 'show', `${commit}:${prefix}${name}`]);
+        if (text.length > LICENSE_MAX || text.includes('\u0000')) continue;
+        const spdx = detectLicense(text);
+        if (spdx) return spdx;
+      }
+      if (names.length > 0) return null;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Tools declared by the package itself; failing that, every supported tool. A publisher can state
  * them explicitly (a native plugin of a single tool declares no target), and that choice is kept.
@@ -185,7 +247,7 @@ export async function inspectSource(source: string, opts: IndexerOptions = {}): 
     ref,
     name: summary.name,
     description: summary.description ?? null,
-    license: summary.license ?? null,
+    license: summary.license ?? (await readLicense(ref, ctx, versions[0]!.info.commit)),
     inferredTools: toolsFromSummary(summary),
     nativePlugin: summary.layout === 'plugin',
     versions,
