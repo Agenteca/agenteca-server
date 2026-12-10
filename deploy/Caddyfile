@@ -17,3 +17,8 @@
 		-Server
 	}
 }
+
+# The www form sends visitors to the main address.
+www.{$AGENTECA_DOMAIN} {
+	redir https://{$AGENTECA_DOMAIN}{uri} permanent
+}

@@ -1,0 +1,13 @@
+# Builds the images on this machine from the source repositories, cloned side by side:
+#   <folder>/agenteca-core   <folder>/agenteca-server   <folder>/agenteca-web
+# Used as long as @agenteca/core 0.2 and the images are not published.
+services:
+  server:
+    image: agenteca-server:local
+    build:
+      context: ../..
+      dockerfile: agenteca-server/docker/Dockerfile.workspace
+  web:
+    image: agenteca-web:local
+    build:
+      context: ../../agenteca-web

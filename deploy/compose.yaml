@@ -3,7 +3,10 @@
 #   cp .env.example .env      # then edit .env
 #   docker compose up -d
 #
-# Caddy obtains and renews the TLS certificate by itself. The domain's DNS record
+# Until the images are published, build them from source (see README.md in this folder):
+#   docker compose -f compose.yaml -f compose.build.yaml up -d --build
+#
+# Caddy obtains and renews the TLS certificate by itself. The domain's DNS records
 # must already point at this machine, and ports 80 and 443 must be reachable.
 services:
   caddy:
@@ -28,10 +31,19 @@ services:
     restart: unless-stopped
     environment:
       AGENTECA_PUBLIC_URL: https://${AGENTECA_DOMAIN}
+      AGENTECA_WEB_URL: https://${AGENTECA_DOMAIN}
+      # Caddy is the only proxy in front: the caller address is the last X-Forwarded-For entry.
+      AGENTECA_TRUST_PROXY: '1'
       AGENTECA_ADMIN_EMAIL: ${AGENTECA_ADMIN_EMAIL:?set AGENTECA_ADMIN_EMAIL in .env}
       # First start only. Leave empty to get a random password printed once in the logs:
       #   docker compose logs server
       AGENTECA_ADMIN_PASSWORD: ${AGENTECA_ADMIN_PASSWORD:-}
+      # Sign-in with GitHub: an OAuth App whose callback is https://<domain>/auth/github/callback.
+      AGENTECA_GITHUB_CLIENT_ID: ${AGENTECA_GITHUB_CLIENT_ID:-}
+      AGENTECA_GITHUB_CLIENT_SECRET: ${AGENTECA_GITHUB_CLIENT_SECRET:-}
+      AGENTECA_ADMIN_GITHUB: ${AGENTECA_ADMIN_GITHUB:-}
+      AGENTECA_GITHUB_TOKEN: ${AGENTECA_GITHUB_TOKEN:-}
+      AGENTECA_REFRESH_HOURS: ${AGENTECA_REFRESH_HOURS:-6}
     volumes:
       - agenteca-data:/data
 
@@ -40,6 +52,7 @@ services:
     restart: unless-stopped
     environment:
       AGENTECA_API_URL: http://server:8080
+      AGENTECA_SITE_URL: https://${AGENTECA_DOMAIN}
     depends_on:
       server:
         condition: service_healthy

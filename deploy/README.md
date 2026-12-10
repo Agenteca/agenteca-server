@@ -1,0 +1,81 @@
+# Deploying the catalog on a server
+
+One small Linux server runs everything: Caddy (HTTPS), the API server and the web catalog, with Docker Compose. 2 vCPU, 4 GB of RAM and 40 GB of disk are plenty to start with.
+
+## 1. DNS
+
+Point the domain and its `www` form at the server:
+
+| Name | Type | Value |
+|---|---|---|
+| `@` | `A` | IPv4 address of the server |
+| `@` | `AAAA` | IPv6 address of the server (if it has one) |
+| `www` | `CNAME` | the domain itself |
+
+Caddy asks Let's Encrypt for the certificates on first start: the records must already resolve.
+
+## 2. Server
+
+On Ubuntu 24.04, as a user with `sudo`:
+
+```bash
+sudo apt-get update && sudo apt-get install -y ca-certificates curl git ufw
+```
+
+```bash
+sudo install -m 0755 -d /etc/apt/keyrings && sudo curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc && echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu $(. /etc/os-release && echo "$VERSION_CODENAME") stable" | sudo tee /etc/apt/sources.list.d/docker.list
+```
+
+```bash
+sudo apt-get update && sudo apt-get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin && sudo usermod -aG docker "$USER"
+```
+
+```bash
+sudo ufw allow OpenSSH && sudo ufw allow 80/tcp && sudo ufw allow 443/tcp && sudo ufw allow 443/udp && sudo ufw --force enable
+```
+
+Open a new session so that the `docker` group applies.
+
+## 3. Sources and configuration
+
+As long as `@agenteca/core` 0.2 and the images are not published, the images are built on the server from the three repositories, side by side:
+
+```bash
+sudo mkdir -p /opt/agenteca && sudo chown "$USER" /opt/agenteca && cd /opt/agenteca && for r in agenteca-core agenteca-server agenteca-web; do git clone https://github.com/agenteca/$r.git; done
+```
+
+```bash
+cd /opt/agenteca/agenteca-server/deploy && cp .env.example .env && chmod 600 .env
+```
+
+Then fill in `.env`: the domain, the first administrator, and the GitHub OAuth App (callback `https://<domain>/auth/github/callback`). Write secrets into `.env` yourself; they never go into a repository.
+
+## 4. Start
+
+```bash
+docker compose -f compose.yaml -f compose.build.yaml up -d --build
+```
+
+```bash
+curl -fsS https://<domain>/healthz
+```
+
+Without `AGENTECA_ADMIN_PASSWORD`, the password of the first administrator is printed once: `docker compose logs server`.
+
+## 5. Backups
+
+Daily copy of the database at 3:15, kept 14 days (`crontab -e`):
+
+```text
+15 3 * * * cd /opt/agenteca/agenteca-server/deploy && ./backup.sh /var/backups/agenteca 14 >> /var/log/agenteca-backup.log 2>&1
+```
+
+The folder must exist and belong to the user: `sudo mkdir -p /var/backups/agenteca && sudo chown "$USER" /var/backups/agenteca`.
+
+## 6. Update
+
+```bash
+cd /opt/agenteca && for r in agenteca-core agenteca-server agenteca-web; do git -C $r pull --ff-only; done && cd agenteca-server/deploy && docker compose -f compose.yaml -f compose.build.yaml up -d --build
+```
+
+Once the images are published on `ghcr.io`, drop `compose.build.yaml`, set `AGENTECA_VERSION` in `.env`, and use `docker compose pull && docker compose up -d`.

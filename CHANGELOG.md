@@ -7,6 +7,7 @@ This project follows [Semantic Versioning](https://semver.org/) and the
 
 ### Added
 
+- Production deployment (`deploy/`): GitHub sign-in, web address and proxy settings of 0.2, `www` redirect, images built on the server from source until they are published (`compose.build.yaml`), backups kept 14 days, and a step-by-step guide.
 - OpenCode among the tools (`opencode`): packages that do not state their tools are listed for it too, and install counts accept it.
 - Sign-in with GitHub (`GET /api/v1/auth/providers`, `POST /api/v1/auth/github`), without any GitHub scope and without storing a personal address. `AGENTECA_ADMIN_GITHUB` names the administrators.
 - Maintainers add the public GitHub repositories they can write to (`POST /api/v1/packages`, checked with GitHub), with a preview that writes nothing (`dryRun`). Limits per account.

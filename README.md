@@ -20,6 +20,8 @@ Until then, from source, with the `agenteca-core`, `agenteca-server` and `agente
 docker compose -f compose.yaml -f compose.dev.yaml up --build
 ```
 
+In production, behind HTTPS on a server of your own: see [`deploy/README.md`](deploy/README.md).
+
 Without Docker:
 
 ```bash
