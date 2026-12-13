@@ -1,4 +1,7 @@
-import { type Catalog, exportMarketplace, type MarketplaceFormat } from '@agenteca/core';
+import { createHash } from 'node:crypto';
+import { AHUB_VERSION, type Catalog, exportMarketplace, type MarketplaceFormat } from '@agenteca/core';
+import { handleMcpRequest } from './mcp.js';
+import { OPENCODE_HUB_SKILL } from './opencode-skill.js';
 import { createRoute, OpenAPIHono, z } from '@hono/zod-openapi';
 import type { Context } from 'hono';
 import {
@@ -1363,8 +1366,9 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
         if (order && !order.has(r.id)) return false;
         const tags = JSON.parse(r.tags) as string[];
         if (tag && !tags.some((t) => t.toLowerCase() === tag.toLowerCase())) return false;
+        // The source names the publisher (anthropics/skills/…): searching for it finds its packages.
         const hay =
-          `${r.name} ${r.custom_description ?? r.description ?? ''} ${tags.join(' ')}`.toLowerCase();
+          `${r.name} ${r.custom_description ?? r.description ?? ''} ${tags.join(' ')} ${r.source}`.toLowerCase();
         return terms.every((t) => hay.includes(t));
       });
       // Relevance: a word in the name counts most, then in the tags, then in the description.
@@ -2706,6 +2710,24 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
       'Session token (`POST /api/v1/auth/login` or `POST /api/v1/auth/github`) or API token (`POST /api/v1/tokens`).',
   });
   app.doc31('/api/v1/openapi.json', openApiConfig(options.publicUrl));
+  // Remote MCP server of the catalog, read only: assistants search and read the packages without
+  // running anything on the user's computer (see mcp.ts).
+  app.all('/mcp', (c) =>
+    handleMcpRequest(c.req.raw, {
+      api: async (path) => app.request(path),
+      serverVersion: API_VERSION,
+      cliVersion: AHUB_VERSION,
+    }),
+  );
+  // OpenCode HTTP skill catalog: `"skills": ["https://<site>/opencode/skills/"]` in opencode.json
+  // brings the Agenteca skill; its version follows its text, so OpenCode refreshes its copy.
+  const opencodeSkillVersion = createHash('sha256').update(OPENCODE_HUB_SKILL).digest('hex').slice(0, 12);
+  app.get('/opencode/skills/index.json', (c) =>
+    c.json({ skills: [{ name: 'hub', version: opencodeSkillVersion, files: ['SKILL.md'] }] }),
+  );
+  app.get('/opencode/skills/hub/SKILL.md', (c) =>
+    c.body(OPENCODE_HUB_SKILL, 200, { 'content-type': 'text/markdown; charset=utf-8' }),
+  );
   for (const p of ext.provisioning) p.mount(app);
   return app;
 }

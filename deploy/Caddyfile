@@ -1,8 +1,8 @@
 {$AGENTECA_DOMAIN} {
 	encode zstd gzip
 
-	# The API and its health check go to the server; everything else is the web catalog.
-	@api path /api/* /healthz
+	# The API, its health check, the MCP server and the OpenCode skill catalog go to the server; everything else is the web catalog.
+	@api path /api/* /healthz /mcp /opencode/*
 	handle @api {
 		reverse_proxy server:8080
 	}

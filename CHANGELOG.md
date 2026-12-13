@@ -7,6 +7,9 @@ This project follows [Semantic Versioning](https://semver.org/) and the
 
 ### Added
 
+- Remote MCP server at `/mcp` (Streamable HTTP, stateless, read only): `catalog_search`, `package_info`, `catalog_uses`, with the `ahub` command that installs a package and the plan-first steps. Assistants search and read the catalog without running anything on the user's computer.
+- OpenCode HTTP skill catalog at `/opencode/skills/` (`index.json`, `hub/SKILL.md`): one line in `opencode.json` brings the Agenteca skill.
+- Search also matches the source of a package, which names its publisher (`anthropic`, `openai`).
 - Production deployment: the logs of each container are capped (5 files of 10 MB, the oldest erased first).
 - A package that does not declare its license gets the one of its folder's license file, failing that the repository's (`detectLicense()`: Apache-2.0, MIT, BSD, ISC, MPL-2.0, GPL, LGPL, AGPL, Unlicense, CC0). A folder whose own license is not recognized does not take the repository's.
 - Production deployment (`deploy/`): GitHub sign-in, web address and proxy settings of 0.2, `www` redirect, images built on the server from source until they are published (`compose.build.yaml`), backups kept 14 days, and a step-by-step guide.

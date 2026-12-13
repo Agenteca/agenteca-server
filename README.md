@@ -88,6 +88,12 @@ On the CLI side, a server is added as a registry:
 ahub registry add https://catalog.example.org
 ```
 
+## Remote MCP server
+
+`/mcp` is a read-only MCP server (Streamable HTTP, stateless) over the catalog: `catalog_search`, `package_info` and `catalog_uses`. Assistants connect to it by URL, for example `https://agenteca.org/mcp`, and search and read packages without running anything on the user's computer. Each result gives the `ahub` command that installs the package (`npx -y @agenteca/cli@<version> add <name>@agenteca`); installing stays on the user's computer, plan first.
+
+`/opencode/skills/` is an [OpenCode HTTP skill catalog](https://opencode.ai/docs/skills/) with the Agenteca `hub` skill: `"skills": ["https://agenteca.org/opencode/skills/"]` in `opencode.json` loads it.
+
 ## Sign-in with GitHub
 
 With a GitHub OAuth App configured, anyone can sign in with GitHub. The app requests **no scope**: the server reads only the public profile, and stores no personal address (an account's address is its GitHub no-reply address). The GitHub token is kept in the server's memory for one hour after sign-in, to check repository access, and never written to the database.
