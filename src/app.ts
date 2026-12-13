@@ -78,6 +78,8 @@ export interface AppOptions {
   github?: GitHubOptions;
   /** Public address of the web site: package objects then carry a `webUrl`. */
   webUrl?: string;
+  /** Domain-verification token of the OpenAI plugin directory, served at `/.well-known/openai-apps-challenge`. */
+  openaiAppsChallenge?: string;
   /** Reads the GitHub stars of a package when it is added or refreshed. */
   stars?: GitHubStars;
   /**
@@ -2727,6 +2729,12 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
   );
   app.get('/opencode/skills/hub/SKILL.md', (c) =>
     c.body(OPENCODE_HUB_SKILL, 200, { 'content-type': 'text/markdown; charset=utf-8' }),
+  );
+  // Domain verification of the OpenAI plugin directory: the exact token, as plain text.
+  app.get('/.well-known/openai-apps-challenge', (c) =>
+    options.openaiAppsChallenge
+      ? c.text(options.openaiAppsChallenge)
+      : c.json({ error: { code: 'NOT_FOUND', message: 'No challenge configured.' } }, 404),
   );
   for (const p of ext.provisioning) p.mount(app);
   return app;

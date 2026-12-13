@@ -17,7 +17,8 @@ import { startRefreshLoop } from './refresh.js';
  *   AGENTECA_GITHUB_CLIENT_ID, AGENTECA_GITHUB_CLIENT_SECRET, AGENTECA_ADMIN_GITHUB (sign-in with GitHub),
  *   AGENTECA_GITHUB_TOKEN (optional token of the server, no scope: reads the stars of the repositories),
  *   AGENTECA_REFRESH_HOURS (6; 0 turns the automatic refresh off),
- *   AGENTECA_TRUST_PROXY (1 behind one reverse proxy: the caller address is the last X-Forwarded-For entry).
+ *   AGENTECA_TRUST_PROXY (1 behind one reverse proxy: the caller address is the last X-Forwarded-For entry),
+ *   AGENTECA_OPENAI_APPS_CHALLENGE (domain-verification token of the OpenAI plugin directory).
  */
 async function main(): Promise<void> {
   const dataDir = path.resolve(process.env.AGENTECA_DATA_DIR ?? './data');
@@ -70,6 +71,9 @@ async function main(): Promise<void> {
     },
     ...(process.env.AGENTECA_PUBLIC_URL ? { publicUrl: process.env.AGENTECA_PUBLIC_URL } : {}),
     ...(process.env.AGENTECA_WEB_URL ? { webUrl: process.env.AGENTECA_WEB_URL } : {}),
+    ...(process.env.AGENTECA_OPENAI_APPS_CHALLENGE?.trim()
+      ? { openaiAppsChallenge: process.env.AGENTECA_OPENAI_APPS_CHALLENGE.trim() }
+      : {}),
     ...(clientId && clientSecret
       ? {
           github: {

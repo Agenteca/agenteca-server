@@ -93,3 +93,15 @@ describe('OpenCode skill catalog (/opencode/skills/)', () => {
     expect(skill.body).toContain('https://agenteca.org/mcp');
   });
 });
+
+describe('OpenAI domain verification (/.well-known/openai-apps-challenge)', () => {
+  it('serves the configured token as plain text, and nothing without one', async () => {
+    const without = await harness();
+    expect((await without.call('GET', '/.well-known/openai-apps-challenge')).status).toBe(404);
+    const h = await harness({}, undefined, { openaiAppsChallenge: 'tok-123' });
+    const res = await h.call('GET', '/.well-known/openai-apps-challenge');
+    expect(res.status).toBe(200);
+    // A token of digits would parse as JSON: compare as text.
+    expect(String(res.body)).toBe('tok-123');
+  });
+});

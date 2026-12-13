@@ -50,6 +50,7 @@ On first start, the server creates an administrator account. Without `AGENTECA_A
 | `AGENTECA_ADMIN_GITHUB` | none | Comma-separated GitHub logins that get the administrator role |
 | `AGENTECA_REFRESH_HOURS` | `6` | How often every package is read again for new tags and GitHub stars; `0` turns it off |
 | `AGENTECA_GITHUB_TOKEN` | none | Token of the server, without any scope, used to read the stars of public repositories (5,000 requests per hour). Without it, the OAuth App credentials are used, or no credentials at all (60 requests per hour) |
+| `AGENTECA_OPENAI_APPS_CHALLENGE` | none | Domain-verification token of the OpenAI plugin directory, served as plain text at `/.well-known/openai-apps-challenge` |
 | `AGENTECA_TRUST_PROXY` | none | `1` behind one reverse proxy: the caller address (used in memory for the install counts) is the last `X-Forwarded-For` entry |
 
 Put the server behind a TLS proxy: it does not handle HTTPS itself, and tokens travel in the `Authorization` header.
