@@ -8,10 +8,19 @@
 #
 # Caddy obtains and renews the TLS certificate by itself. The domain's DNS records
 # must already point at this machine, and ports 80 and 443 must be reachable.
+# Logs of each container (sign-ins, publications, moderation…): at most 5 files of 10 MB, the
+# oldest erased first, as the privacy page says.
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: '10m'
+    max-file: '5'
+
 services:
   caddy:
     image: caddy:2
     restart: unless-stopped
+    logging: *logging
     ports:
       - '80:80'
       - '443:443'
@@ -29,6 +38,7 @@ services:
   server:
     image: ghcr.io/agenteca/agenteca-server:${AGENTECA_VERSION:-latest}
     restart: unless-stopped
+    logging: *logging
     environment:
       AGENTECA_PUBLIC_URL: https://${AGENTECA_DOMAIN}
       AGENTECA_WEB_URL: https://${AGENTECA_DOMAIN}
@@ -50,6 +60,7 @@ services:
   web:
     image: ghcr.io/agenteca/agenteca-web:${AGENTECA_VERSION:-latest}
     restart: unless-stopped
+    logging: *logging
     environment:
       AGENTECA_API_URL: http://server:8080
       AGENTECA_SITE_URL: https://${AGENTECA_DOMAIN}
