@@ -49,9 +49,7 @@ describe('remote MCP server (/mcp)', () => {
     const found = (await rpc('tools/call', { name: 'catalog_search', arguments: { query: 'relecture' } }))
       .result;
     expect(found.content[0].text).toContain('**demo-pack**');
-    expect(found.structuredContent.results[0].installCommand).toBe(
-      `npx -y @agenteca/cli@${AHUB_VERSION} add demo-pack@agenteca`,
-    );
+    expect(found.structuredContent.results[0].installCommand).toBe('ahub add demo-pack@agenteca');
     const byPublisher = (await rpc('tools/call', { name: 'catalog_search', arguments: { query: 'acme' } }))
       .result;
     expect(byPublisher.structuredContent.total).toBe(1);
@@ -68,7 +66,9 @@ describe('remote MCP server (/mcp)', () => {
     ).result;
     expect(info.isError).toBeFalsy();
     expect(info.content[0].text).toContain('Security scan: nothing to report');
-    expect(info.content[0].text).toContain('--dry-run');
+    expect(info.content[0].text).toContain('ahub add demo-pack@agenteca --tool claude --dry-run --json');
+    expect(info.content[0].text).toContain('--yes --expect-plan <planHash>');
+    expect(info.content[0].text).toContain(`npx -y @agenteca/cli@${AHUB_VERSION}`);
     expect(info.structuredContent.installCommand).toContain('--tool claude');
     expect(info.content[0].text).toContain('agents: reviewer');
     const missing = (await rpc('tools/call', { name: 'package_info', arguments: { name: 'unknown' } }))

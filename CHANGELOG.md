@@ -7,6 +7,7 @@ This project follows [Semantic Versioning](https://semver.org/) and the
 
 ### Added
 
+- Remote MCP server: the install command is `ahub add <name>@agenteca` (the client decides how to run `ahub`), apply with `--expect-plan <planHash>`, and every tool declares `destructiveHint: false` as the OpenAI plugin directory requires.
 - Remote MCP server at `/mcp` (Streamable HTTP, stateless, read only): `catalog_search`, `package_info`, `catalog_uses`, with the `ahub` command that installs a package and the plan-first steps. Assistants search and read the catalog without running anything on the user's computer.
 - OpenCode HTTP skill catalog at `/opencode/skills/` (`index.json`, `hub/SKILL.md`): one line in `opencode.json` brings the Agenteca skill.
 - Search also matches the source of a package, which names its publisher (`anthropic`, `openai`).

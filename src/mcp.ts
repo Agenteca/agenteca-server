@@ -66,7 +66,7 @@ const text = (t: string, structured?: Record<string, unknown>): Result => ({
 const error = (t: string): Result => ({ content: [{ type: 'text', text: t }], isError: true });
 
 export function installCommand(name: string, opts: RemoteMcpOptions, tool?: string): string {
-  return `npx -y @agenteca/cli@${opts.cliVersion} add ${name}@${opts.registry ?? 'agenteca'}${tool ? ` --tool ${tool}` : ''}`;
+  return `ahub add ${name}@${opts.registry ?? 'agenteca'}${tool ? ` --tool ${tool}` : ''}`;
 }
 
 function card(p: ApiPackage, opts: RemoteMcpOptions): string {
@@ -87,12 +87,13 @@ function card(p: ApiPackage, opts: RemoteMcpOptions): string {
     .join('\n');
 }
 
-const INSTALL_STEPS = (cmd: string): string =>
+const INSTALL_STEPS = (cmd: string, cliVersion: string): string =>
   [
     'To install it on the user’s computer, in the project folder:',
-    `1. Show the plan, which writes nothing: ${cmd} --dry-run`,
+    `1. Show the plan, which writes nothing: ${cmd} --dry-run --json (the answer holds the plan and its planHash)`,
     '2. Tell the user what it writes and what can run (hooks, MCP servers), and ask for their agreement.',
-    `3. Only then apply it: ${cmd} --yes`,
+    `3. Only then apply that exact plan: ${cmd} --yes --expect-plan <planHash>`,
+    `ahub is the open-source Agenteca command line: https://github.com/Agenteca/agenteca-cli#install. If it is not installed and the user agrees, npx -y @agenteca/cli@${cliVersion} can stand in for ahub.`,
   ].join('\n');
 
 export function createRemoteMcp(opts: RemoteMcpOptions): McpServer {
@@ -128,7 +129,7 @@ export function createRemoteMcp(opts: RemoteMcpOptions): McpServer {
           .describe('Keep only the packages of this use (tag), as given by catalog_uses.'),
         limit: z.number().int().min(1).max(50).default(10).describe('How many results to return.'),
       },
-      annotations: { readOnlyHint: true, openWorldHint: true },
+      annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true },
     },
     async ({ query, tool, use, limit }) => {
       const params = new URLSearchParams({ pageSize: String(limit) });
@@ -168,7 +169,7 @@ export function createRemoteMcp(opts: RemoteMcpOptions): McpServer {
         name: z.string().min(1).max(100).describe('Name of the package, as catalog_search gives it.'),
         tool: z.enum(TOOLS).optional().describe('Tool to install it for, if the user named one.'),
       },
-      annotations: { readOnlyHint: true, openWorldHint: true },
+      annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true },
     },
     async ({ name, tool }) => {
       const wanted = name.replace(/@[^@/]+$/, '').trim();
@@ -209,7 +210,7 @@ export function createRemoteMcp(opts: RemoteMcpOptions): McpServer {
               .join(', ')}`
           : '',
         '',
-        INSTALL_STEPS(cmd),
+        INSTALL_STEPS(cmd, opts.cliVersion),
         pkg.webUrl ? `\nPage: ${pkg.webUrl}` : '',
       ];
       return text(
@@ -242,7 +243,7 @@ export function createRemoteMcp(opts: RemoteMcpOptions): McpServer {
       description:
         'Lists the uses (tags) of the catalog with how many packages each has, to help the user explore; pass one to catalog_search as `use`.',
       inputSchema: {},
-      annotations: { readOnlyHint: true, openWorldHint: true },
+      annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true },
     },
     async () => {
       const tags = await getJson<{ items: Array<{ tag: string; count: number }> }>('/api/v1/tags');
