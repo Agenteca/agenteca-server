@@ -76,6 +76,19 @@ describe('catalogue', () => {
     ).toContain('version: 1.0.0');
     expect((await h.call('GET', `/api/v1/packages/${id}/versions/9.9.9`)).status).toBe(404);
     expect((await h.call('GET', `/api/v1/packages/${id}/versions/1.1.0/file?path=absent`)).status).toBe(404);
+    // Every file with its text in one request: what ahub reads to show a package without git.
+    const bulk = await h.call('GET', `/api/v1/packages/${id}/versions/1.1.0/files`);
+    expect(bulk.status).toBe(200);
+    const byPath = new Map(
+      bulk.body.files.map((f: { path: string; content: string | null }) => [f.path, f.content]),
+    );
+    expect([...byPath.keys()]).toEqual([
+      '.apm/agents/reviewer.agent.md',
+      '.apm/skills/review/SKILL.md',
+      'apm.yml',
+    ]);
+    expect(byPath.get('.apm/skills/review/SKILL.md')).toContain('Relit une modification (v1.1.0)');
+    expect(byPath.get('apm.yml')).toContain('version: 1.1.0');
 
     // Refresh after a new tag.
     await commit(repo, demoPackage('1.2.0'), 'v1.2.0');
@@ -112,6 +125,7 @@ describe('catalogue', () => {
     const fixed = await h.call('POST', `/api/v1/packages/${id}/refresh`, { token: h.tokens.editor });
     expect(fixed.body.package).toMatchObject({ status: 'published', latestVersion: '1.1.0', scan: 'clean' });
     expect((await h.call('GET', `/api/v1/packages/${id}/versions/1.0.0/file?path=apm.yml`)).status).toBe(403);
+    expect((await h.call('GET', `/api/v1/packages/${id}/versions/1.0.0/files`)).status).toBe(403);
     expect(
       (
         await h.call('GET', `/api/v1/packages/${id}/versions/1.0.0/file?path=apm.yml`, {
@@ -484,6 +498,7 @@ describe('contrat OpenAPI', () => {
     expect(served.status).toBe(200);
     expect(served.body.openapi).toBe('3.1.0');
     expect(Object.keys(served.body.paths)).toContain('/api/v1/packages/{id}/versions/{version}/file');
+    expect(Object.keys(served.body.paths)).toContain('/api/v1/packages/{id}/versions/{version}/files');
     expect(served.body.components.securitySchemes.bearerAuth).toMatchObject({
       type: 'http',
       scheme: 'bearer',

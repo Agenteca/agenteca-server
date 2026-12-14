@@ -1759,6 +1759,41 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
     },
   );
 
+  app.openapi(
+    createRoute({
+      method: 'get',
+      path: '/api/v1/packages/{id}/versions/{version}/files',
+      tags: ['Packages'],
+      summary: 'Every file of a version with its text, in one request',
+      description:
+        'What ahub reads to show a package without cloning its repository. A file with no text (binary or too large) has `content: null`.',
+      request: { params: VersionParam },
+      responses: {
+        200: json(z.object({ files: z.array(FileSchema) }), 'Files'),
+        403: errors[403],
+        404: errors[404],
+      },
+    }),
+    (c) => {
+      const { id, version } = c.req.valid('param');
+      const { pkg, catalog } = readablePackage(c, id);
+      const v = versionRow(pkg.id, version);
+      if (v.scan_blocked === 1 && !canManage(c, pkg, catalog))
+        throw new HttpError(
+          403,
+          'SCAN_BLOCKED',
+          'the files of a version blocked by the security scan are shown only to its maintainers',
+        );
+      const files = db
+        .prepare('SELECT * FROM package_files WHERE version_id = ? ORDER BY path')
+        .all(v.id) as FileRow[];
+      return c.json(
+        { files: files.map((f) => ({ path: f.path, size: f.size, sha256: f.sha256, content: f.content })) },
+        200,
+      );
+    },
+  );
+
   // --- Sign-in with GitHub ---------------------------------------------------
 
   app.openapi(
