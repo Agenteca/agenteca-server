@@ -7,6 +7,7 @@ This project follows [Semantic Versioning](https://semver.org/) and the
 
 ### Added
 
+- The OpenCode skill served at `/opencode/skills/` runs `@agenteca/cli` 0.2.5 (same text as agenteca-opencode 0.3.1).
 - Deployment: the site receives `AGENTECA_GOOGLE_SITE_VERIFICATION`, the token of the Google Search Console meta tag.
 - `GET /api/v1/packages/{id}/versions/{version}/files`: every file of a version with its text, in one request (same rule as one file: a version blocked by the scan only for its maintainers). ahub reads it to show a package of the catalog without cloning its repository.
 - `/.well-known/openai-apps-challenge` serves the domain-verification token of the OpenAI plugin directory, set with `AGENTECA_OPENAI_APPS_CHALLENGE`.
