@@ -115,7 +115,27 @@ class HttpError extends Error {
 
 const ErrorSchema = z.object({ error: z.object({ code: z.string(), message: z.string() }) }).openapi('Error');
 const RoleSchema = z.enum(['admin', 'editor', 'reader']).openapi('Role');
-const ToolSchema = z.enum(['claude', 'codex', 'copilot', 'cursor', 'opencode']).openapi('Tool');
+const ToolSchema = z
+  .enum([
+    'claude',
+    'codex',
+    'copilot',
+    'cursor',
+    'opencode',
+    'antigravity',
+    'codebuddy',
+    'deepseek',
+    'gemini',
+    'kimi',
+    'mistral',
+    'qoder',
+    'qwen',
+    'trae',
+    'zcode',
+  ])
+  .openapi('Tool');
+/** Tools that have a native marketplace format Agenteca can export. */
+const MarketplaceFormatSchema = z.enum(['claude', 'codex', 'copilot', 'cursor']).openapi('MarketplaceFormat');
 const UserSchema = z
   .object({
     id: z.number().int(),
@@ -1234,7 +1254,9 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
       description:
         'Produces the content of `.claude-plugin/marketplace.json` (Claude Code), `.agents/plugins/marketplace.json` (Codex), `.github/plugin/marketplace.json` (Copilot CLI) or `.cursor-plugin/marketplace.json` (Cursor). By default, only the packages that are also native plugins are exported.',
       request: {
-        params: SlugParam.extend({ format: ToolSchema.openapi({ param: { name: 'format', in: 'path' } }) }),
+        params: SlugParam.extend({
+          format: MarketplaceFormatSchema.openapi({ param: { name: 'format', in: 'path' } }),
+        }),
         query: z.object({
           all: z
             .enum(['true', 'false'])
@@ -1451,7 +1473,7 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
                 tools: z
                   .array(ToolSchema)
                   .min(1)
-                  .max(4)
+                  .max(ToolSchema.options.length)
                   .optional()
                   .openapi({
                     description:
@@ -2089,7 +2111,7 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
               schema: z.object({
                 description: z.string().min(1).max(300).nullable().optional(),
                 tags: z.array(z.string().min(1).max(40)).max(20).optional(),
-                tools: z.array(ToolSchema).min(1).max(4).nullable().optional(),
+                tools: z.array(ToolSchema).min(1).max(ToolSchema.options.length).nullable().optional(),
                 featured: z.boolean().optional(),
               }),
             },

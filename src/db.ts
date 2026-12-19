@@ -189,6 +189,13 @@ export const MIGRATIONS: string[] = [
     PRIMARY KEY (package_id, day, tool)
   );
   `,
+  // 6: ten new tools (ahub 0.4.0). A package whose tools were inferred (none stated by its publisher)
+  // was compatible with every tool supported then: it becomes compatible with the new ones too.
+  `
+  UPDATE packages
+    SET tools = '["claude","codex","copilot","cursor","opencode","antigravity","codebuddy","deepseek","gemini","kimi","mistral","qoder","qwen","trae","zcode"]'
+    WHERE declared_tools IS NULL AND tools = '["claude","codex","copilot","cursor","opencode"]';
+  `,
 ];
 
 /** Opens the database (file or `:memory:`) and applies the missing migrations. */

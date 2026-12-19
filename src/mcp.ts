@@ -18,13 +18,39 @@ export interface RemoteMcpOptions {
   registry?: string;
 }
 
-const TOOLS = ['claude', 'codex', 'copilot', 'cursor', 'opencode'] as const;
+const TOOLS = [
+  'claude',
+  'codex',
+  'copilot',
+  'cursor',
+  'opencode',
+  'antigravity',
+  'codebuddy',
+  'deepseek',
+  'gemini',
+  'kimi',
+  'mistral',
+  'qoder',
+  'qwen',
+  'trae',
+  'zcode',
+] as const;
 const TOOL_NAMES: Record<string, string> = {
   claude: 'Claude Code',
   codex: 'Codex',
   copilot: 'GitHub Copilot',
   cursor: 'Cursor',
   opencode: 'OpenCode',
+  antigravity: 'Antigravity',
+  codebuddy: 'CodeBuddy',
+  deepseek: 'DeepSeek Harness',
+  gemini: 'Gemini CLI',
+  kimi: 'Kimi Code',
+  mistral: 'Mistral Vibe',
+  qoder: 'Qoder',
+  qwen: 'Qwen Code',
+  trae: 'TRAE',
+  zcode: 'ZCode',
 };
 
 interface ApiPackage {
@@ -101,7 +127,7 @@ export function createRemoteMcp(opts: RemoteMcpOptions): McpServer {
     { name: 'agenteca', version: opts.serverVersion },
     {
       instructions:
-        'Agenteca catalog of AI agent packages (skills, agents, commands, MCP servers) for Claude Code, Codex, GitHub Copilot, Cursor and OpenCode. Search and read here; to install, give or run the `ahub` command the tools return, showing its plan (--dry-run) and asking the user before applying it.',
+        'Agenteca catalog of AI agent packages (skills, agents, commands, MCP servers) for Claude Code, Codex, GitHub Copilot, Cursor, OpenCode, Antigravity, CodeBuddy, DeepSeek Harness, Gemini CLI, Kimi Code, Mistral Vibe, Qoder, Qwen Code, TRAE and ZCode. Search and read here; to install, give or run the `ahub` command the tools return, showing its plan (--dry-run) and asking the user before applying it.',
     },
   );
   const getJson = async <T>(path: string): Promise<T | undefined> => {

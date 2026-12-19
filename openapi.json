@@ -164,6 +164,15 @@
           "packageCount"
         ]
       },
+      "MarketplaceFormat": {
+        "type": "string",
+        "enum": [
+          "claude",
+          "codex",
+          "copilot",
+          "cursor"
+        ]
+      },
       "Tool": {
         "type": "string",
         "enum": [
@@ -171,7 +180,17 @@
           "codex",
           "copilot",
           "cursor",
-          "opencode"
+          "opencode",
+          "antigravity",
+          "codebuddy",
+          "deepseek",
+          "gemini",
+          "kimi",
+          "mistral",
+          "qoder",
+          "qwen",
+          "trae",
+          "zcode"
         ]
       },
       "PackageStatus": {
@@ -2298,7 +2317,7 @@
           },
           {
             "schema": {
-              "$ref": "#/components/schemas/Tool"
+              "$ref": "#/components/schemas/MarketplaceFormat"
             },
             "required": true,
             "name": "format",
@@ -2568,7 +2587,7 @@
                       "$ref": "#/components/schemas/Tool"
                     },
                     "minItems": 1,
-                    "maxItems": 4,
+                    "maxItems": 15,
                     "description": "Compatible tools, for a package that does not declare them (for example a native plugin of a single tool). Kept when the package is refreshed.",
                     "example": [
                       "claude"
@@ -2897,7 +2916,7 @@
                       "$ref": "#/components/schemas/Tool"
                     },
                     "minItems": 1,
-                    "maxItems": 4
+                    "maxItems": 15
                   },
                   "featured": {
                     "type": "boolean"

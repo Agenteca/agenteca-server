@@ -146,7 +146,23 @@ describe('catalogue', () => {
       name: 'solo',
       latestVersion: 'main',
       source: 'acme/solo',
-      tools: ['claude', 'codex', 'copilot', 'cursor', 'opencode'],
+      tools: [
+        'claude',
+        'codex',
+        'copilot',
+        'cursor',
+        'opencode',
+        'antigravity',
+        'codebuddy',
+        'deepseek',
+        'gemini',
+        'kimi',
+        'mistral',
+        'qoder',
+        'qwen',
+        'trae',
+        'zcode',
+      ],
     });
   });
 

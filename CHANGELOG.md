@@ -7,6 +7,8 @@ This project follows [Semantic Versioning](https://semver.org/) and the
 
 ### Added
 
+- Ten new tools in the API and the MCP server: Antigravity (`antigravity`), CodeBuddy (`codebuddy`), DeepSeek Harness (`deepseek`), Gemini CLI (`gemini`), Kimi Code (`kimi`), Mistral Vibe (`mistral`), Qoder (`qoder`), Qwen Code (`qwen`), TRAE (`trae`) and ZCode (`zcode`). Migration 6 extends the inferred tools of the packages already indexed to them (tools stated by a publisher are kept).
+- The marketplace export has its own `MarketplaceFormat` parameter (Claude Code, Codex, Copilot CLI, Cursor): a tool with no native marketplace format is refused instead of failing.
 - Sign-in of the command line (`ahub login`): `POST /api/v1/auth/github/token` takes a GitHub token from the device flow of the server's GitHub app (checked with its client secret; a token of another app is refused) and returns an API token named `ahub`; `PUT` on the same path confirms the GitHub access of that token for an hour, for the same GitHub account only. `/api/v1/auth/providers` gives the device-flow addresses.
 - The OpenCode skill served at `/opencode/skills/` runs `@agenteca/cli` 0.2.5 (same text as agenteca-opencode 0.3.1).
 - Deployment: the site receives `AGENTECA_GOOGLE_SITE_VERIFICATION`, the token of the Google Search Console meta tag.

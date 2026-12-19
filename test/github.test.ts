@@ -497,6 +497,32 @@ describe('database migrations', () => {
     expect(db.prepare('SELECT COUNT(*) AS n FROM package_versions').get()).toEqual({ n: 0 });
     db.close();
   });
+
+  it('extends the inferred tools of existing packages to the new tools, not the stated ones', async () => {
+    const file = `${await tmpDir()}/old.sqlite`;
+    const old = new Database(file);
+    old.exec('CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)');
+    for (const [i, m] of MIGRATIONS.slice(0, 5).entries()) {
+      old.exec(m);
+      old.prepare('INSERT INTO schema_migrations VALUES (?, ?)').run(i + 1, 'then');
+    }
+    const five = '["claude","codex","copilot","cursor","opencode"]';
+    old.exec(`
+      INSERT INTO catalogs (id, slug, name, visibility, created_at) VALUES (1, 'default', 'C', 'public', 'then');
+      INSERT INTO packages (id, catalog_id, name, source, tools, tags, status, created_at, updated_at, declared_tools) VALUES
+        (1, 1, 'inferred', 'acme/a', '${five}', '[]', 'published', 'then', 'then', NULL),
+        (2, 1, 'stated', 'acme/b', '${five}', '[]', 'published', 'then', 'then', '${five}'),
+        (3, 1, 'single', 'acme/c', '["claude"]', '[]', 'published', 'then', 'then', NULL);
+    `);
+    old.close();
+
+    const db = openDb(file);
+    const tools = (db.prepare('SELECT tools FROM packages ORDER BY id').all() as { tools: string }[]).map(
+      (r) => (JSON.parse(r.tools) as string[]).length,
+    );
+    expect(tools).toEqual([15, 5, 1]);
+    db.close();
+  });
 });
 
 describe('a repository listed once', () => {
