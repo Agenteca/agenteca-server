@@ -7,6 +7,7 @@ This project follows [Semantic Versioning](https://semver.org/) and the
 
 ### Added
 
+- Deployment: the site receives `AGENTECA_GOOGLE_SITE_VERIFICATION`, the token of the Google Search Console meta tag.
 - `GET /api/v1/packages/{id}/versions/{version}/files`: every file of a version with its text, in one request (same rule as one file: a version blocked by the scan only for its maintainers). ahub reads it to show a package of the catalog without cloning its repository.
 - `/.well-known/openai-apps-challenge` serves the domain-verification token of the OpenAI plugin directory, set with `AGENTECA_OPENAI_APPS_CHALLENGE`.
 - Remote MCP server: the install command is `ahub add <name>@agenteca` (the client decides how to run `ahub`), apply with `--expect-plan <planHash>`, and every tool declares `destructiveHint: false` as the OpenAI plugin directory requires.

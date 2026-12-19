@@ -66,6 +66,8 @@ services:
     environment:
       AGENTECA_API_URL: http://server:8080
       AGENTECA_SITE_URL: https://${AGENTECA_DOMAIN}
+      # Google Search Console, "HTML tag" method: the content of the meta tag it gives.
+      AGENTECA_GOOGLE_SITE_VERIFICATION: ${AGENTECA_GOOGLE_SITE_VERIFICATION:-}
     depends_on:
       server:
         condition: service_healthy
