@@ -17,7 +17,10 @@ function fakeGitHub(): { options: GitHubOptions; calls: string[] } {
     'gh-bob': { id: 102, login: 'bob', name: 'Bob' },
     'gh-root': { id: 103, login: 'Agenteca', name: 'Agenteca' },
     'gh-carol': { id: 104, login: 'carol', name: 'Carol' },
+    // A token of the same person, issued to another GitHub app: refused by the command line sign-in.
+    'gh-alice-other-app': { id: 101, login: 'alice', name: 'Alice' },
   };
+  const appTokens = new Set(['gh-alice', 'gh-bob', 'gh-root', 'gh-carol']);
   const repos: Record<string, { private?: boolean; push: Record<string, boolean> }> = {
     'acme/demo-pack': { push: { alice: true, Agenteca: true, carol: true } },
     'acme/secret': { private: true, push: { alice: true } },
@@ -35,6 +38,15 @@ function fakeGitHub(): { options: GitHubOptions; calls: string[] } {
       return users[token]
         ? json(200, { access_token: token })
         : json(200, { error: 'bad_verification_code' });
+    }
+    if (url === 'https://api.github.com/applications/client-id/token' && init?.method === 'POST') {
+      const basic = new Headers(init.headers).get('authorization');
+      if (basic !== `Basic ${Buffer.from('client-id:secret').toString('base64')}`)
+        return json(401, { message: 'Bad credentials' });
+      const token = (JSON.parse(String(init.body)) as { access_token: string }).access_token;
+      return appTokens.has(token)
+        ? json(200, { user: { id: users[token]!.id, login: users[token]!.login } })
+        : json(404, {});
     }
     const auth = new Headers(init?.headers).get('authorization')?.replace(/^Bearer /, '') ?? '';
     const me = users[auth];
@@ -111,6 +123,8 @@ describe('sign-in with GitHub', () => {
     expect((await h.call('GET', '/api/v1/auth/providers')).body.github).toEqual({
       clientId: 'client-id',
       authorizeUrl: 'https://github.com/login/oauth/authorize',
+      deviceCodeUrl: 'https://github.com/login/device/code',
+      accessTokenUrl: 'https://github.com/login/oauth/access_token',
     });
   });
 
@@ -228,6 +242,61 @@ describe('packages added by their maintainers', () => {
       body: { source: 'acme/demo-pack' },
     });
     expect([res.status, res.body.error.code]).toEqual([401, 'GITHUB_REAUTH_REQUIRED']);
+  });
+
+  it('signs the command line in with a token of its GitHub app, and refuses any other token', async () => {
+    const { h } = await setup();
+    const res = await h.call('POST', '/api/v1/auth/github/token', { body: { accessToken: 'gh-alice' } });
+    expect(res.status).toBe(200);
+    expect(res.body.token).toMatch(/^agk_/);
+    expect(res.body.user).toMatchObject({ login: 'alice', role: 'reader' });
+    // The same account as on the site, and a token the user can see and revoke.
+    const tokens = await h.call('GET', '/api/v1/tokens', { token: res.body.token });
+    expect(tokens.body.items).toEqual([expect.objectContaining({ name: 'ahub', kind: 'api' })]);
+    // At once, it can add a repository its user maintains.
+    const preview = await h.call('POST', '/api/v1/packages', {
+      token: res.body.token,
+      body: { source: 'acme/demo-pack', dryRun: true },
+    });
+    expect(preview.status).toBe(200);
+    for (const accessToken of ['gh-alice-other-app', 'gh-unknown']) {
+      const refused = await h.call('POST', '/api/v1/auth/github/token', { body: { accessToken } });
+      expect([refused.status, refused.body.error.code]).toEqual([401, 'GITHUB_OAUTH_FAILED']);
+    }
+  });
+
+  it('confirms the GitHub access of the command line again, for the same account only', async () => {
+    const { h } = await setup();
+    const cli = (await h.call('POST', '/api/v1/auth/github/token', { body: { accessToken: 'gh-alice' } }))
+      .body.token as string;
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(Date.now() + 2 * 60 * 60 * 1000);
+    const later = await h.call('POST', '/api/v1/packages', {
+      token: cli,
+      body: { source: 'acme/demo-pack', dryRun: true },
+    });
+    expect([later.status, later.body.error.code]).toEqual([401, 'GITHUB_REAUTH_REQUIRED']);
+    const bob = await h.call('PUT', '/api/v1/auth/github/token', {
+      token: cli,
+      body: { accessToken: 'gh-bob' },
+    });
+    expect([bob.status, bob.body.error.code]).toEqual([403, 'GITHUB_ACCOUNT_MISMATCH']);
+    const again = await h.call('PUT', '/api/v1/auth/github/token', {
+      token: cli,
+      body: { accessToken: 'gh-alice' },
+    });
+    expect(again.status).toBe(200);
+    expect(
+      (
+        await h.call('POST', '/api/v1/packages', {
+          token: cli,
+          body: { source: 'acme/demo-pack', dryRun: true },
+        })
+      ).status,
+    ).toBe(200);
+    expect(
+      (await h.call('PUT', '/api/v1/auth/github/token', { body: { accessToken: 'gh-alice' } })).status,
+    ).toBe(401);
   });
 
   it('limits the number of new packages per day', async () => {

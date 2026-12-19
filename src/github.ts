@@ -62,6 +62,46 @@ export class GitHubClient {
     return `${this.webUrl}/login/oauth/authorize`;
   }
 
+  /** Device flow, for the command line (`ahub login`): where to ask for a code, then for the token. */
+  get deviceCodeUrl(): string {
+    return `${this.webUrl}/login/device/code`;
+  }
+  get accessTokenUrl(): string {
+    return `${this.webUrl}/login/oauth/access_token`;
+  }
+
+  /**
+   * The profile of the user of a token that GitHub issued to this OAuth App (checked with its client
+   * secret, GitHub "check a token" API). A token of another application, or a personal token, is
+   * refused: the command line signs in through the device flow of this app.
+   */
+  async appTokenProfile(token: string): Promise<GitHubProfile> {
+    let res: Response;
+    try {
+      const basic = Buffer.from(`${this.options.clientId}:${this.options.clientSecret}`).toString('base64');
+      res = await this.fetch(
+        `${this.apiUrl}/applications/${encodeURIComponent(this.options.clientId)}/token`,
+        {
+          method: 'POST',
+          headers: {
+            accept: 'application/vnd.github+json',
+            authorization: `Basic ${basic}`,
+            'content-type': 'application/json',
+            'x-github-api-version': '2022-11-28',
+            'user-agent': 'agenteca-server',
+          },
+          body: JSON.stringify({ access_token: token }),
+        },
+      );
+    } catch (e) {
+      throw new GitHubError('GITHUB_UNAVAILABLE', `GitHub unreachable: ${(e as Error).message}`);
+    }
+    if (res.status >= 500) throw new GitHubError('GITHUB_UNAVAILABLE', `GitHub answered ${res.status}`);
+    if (res.status !== 200)
+      throw new GitHubError('GITHUB_OAUTH_FAILED', 'GitHub did not issue this token to Agenteca');
+    return this.profile(token);
+  }
+
   isAdmin(login: string): boolean {
     return (this.options.adminLogins ?? []).some((a) => a.toLowerCase() === login.toLowerCase());
   }

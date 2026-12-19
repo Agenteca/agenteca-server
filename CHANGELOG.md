@@ -7,6 +7,7 @@ This project follows [Semantic Versioning](https://semver.org/) and the
 
 ### Added
 
+- Sign-in of the command line (`ahub login`): `POST /api/v1/auth/github/token` takes a GitHub token from the device flow of the server's GitHub app (checked with its client secret; a token of another app is refused) and returns an API token named `ahub`; `PUT` on the same path confirms the GitHub access of that token for an hour, for the same GitHub account only. `/api/v1/auth/providers` gives the device-flow addresses.
 - The OpenCode skill served at `/opencode/skills/` runs `@agenteca/cli` 0.2.5 (same text as agenteca-opencode 0.3.1).
 - Deployment: the site receives `AGENTECA_GOOGLE_SITE_VERIFICATION`, the token of the Google Search Console meta tag.
 - `GET /api/v1/packages/{id}/versions/{version}/files`: every file of a version with its text, in one request (same rule as one file: a version blocked by the scan only for its maintainers). ahub reads it to show a package of the catalog without cloning its repository.

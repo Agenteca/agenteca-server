@@ -39,6 +39,7 @@ import {
   type GitHubOptions,
   type GitHubRepo,
   type GitHubStars,
+  GITHUB_TOKEN_TTL_MS,
   GitHubTokenStore,
   RateLimiter,
 } from './github.js';
@@ -1805,7 +1806,18 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
       responses: {
         200: json(
           z.object({
-            github: z.object({ clientId: z.string(), authorizeUrl: z.string() }).nullable(),
+            github: z
+              .object({
+                clientId: z.string(),
+                authorizeUrl: z.string(),
+                deviceCodeUrl: z
+                  .string()
+                  .openapi({ description: 'Device flow of the command line: the code.' }),
+                accessTokenUrl: z
+                  .string()
+                  .openapi({ description: 'Device flow of the command line: the token.' }),
+              })
+              .nullable(),
             password: z.boolean(),
           }),
           'Sign-in methods',
@@ -1815,7 +1827,14 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
     (c) =>
       c.json(
         {
-          github: github ? { clientId: github.options.clientId, authorizeUrl: github.authorizeUrl } : null,
+          github: github
+            ? {
+                clientId: github.options.clientId,
+                authorizeUrl: github.authorizeUrl,
+                deviceCodeUrl: github.deviceCodeUrl,
+                accessTokenUrl: github.accessTokenUrl,
+              }
+            : null,
           password: true,
         },
         200,
@@ -1868,6 +1887,85 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
         details: { login: profile.login, role: user.role },
       });
       return c.json({ token: t.token, expiresAt: t.expiresAt, user: userDto(user) }, 200);
+    },
+  );
+
+  // The command line signs in with the device flow of the same GitHub app, then sends the token here.
+  const AppTokenBody = z.object({
+    accessToken: z.string().min(1).max(255).openapi({ description: 'GitHub token from the device flow.' }),
+  });
+  app.openapi(
+    createRoute({
+      method: 'post',
+      path: '/api/v1/auth/github/token',
+      tags: ['Accounts'],
+      summary: 'Signs the command line in with a GitHub token',
+      description:
+        "For `ahub login`: takes a GitHub token that the device flow of this server's GitHub app gave the command line (a token of another app is refused), creates the account on first sign-in and returns an API token named `ahub`, which the user can revoke from their account. The GitHub token is kept in memory for one hour to check repository access, never stored.",
+      request: { body: { required: true, content: { 'application/json': { schema: AppTokenBody } } } },
+      responses: {
+        200: json(
+          z.object({ token: z.string(), expiresAt: z.string().nullable(), user: UserSchema }),
+          'Signed in',
+        ),
+        400: errors[400],
+        401: errors[401],
+        404: errors[404],
+        502: errors[502],
+      },
+    }),
+    async (c) => {
+      if (!github)
+        throw new HttpError(404, 'NOT_FOUND', 'sign-in with GitHub is not configured on this server');
+      const { accessToken } = c.req.valid('json');
+      const profile = await viaGitHub(() => github.appTokenProfile(accessToken));
+      const user = upsertGitHubUser(db, profile, github.isAdmin(profile.login));
+      const t = issueToken(db, user.id, 'api', 'ahub');
+      githubTokens.set(hashToken(t.token), accessToken);
+      void ext.auditSink.record({
+        at: new Date().toISOString(),
+        actor: user.email,
+        action: 'auth.github.cli',
+        outcome: 'success',
+        details: { login: profile.login, role: user.role },
+      });
+      return c.json({ token: t.token, expiresAt: t.expiresAt, user: userDto(user) }, 200);
+    },
+  );
+  app.openapi(
+    createRoute({
+      method: 'put',
+      path: '/api/v1/auth/github/token',
+      tags: ['Accounts'],
+      summary: 'Confirms the GitHub access of the command line for an hour',
+      description:
+        "Before adding or refreshing a package, the command line sends its GitHub token again: it must belong to the same GitHub account and come from this server's GitHub app. It is kept in memory for one hour, never stored.",
+      security,
+      request: { body: { required: true, content: { 'application/json': { schema: AppTokenBody } } } },
+      responses: {
+        200: json(z.object({ ok: z.literal(true), expiresAt: z.string() }), 'GitHub access confirmed'),
+        400: errors[400],
+        401: errors[401],
+        403: errors[403],
+        404: errors[404],
+        502: errors[502],
+      },
+    }),
+    async (c) => {
+      const user = currentUser(c);
+      if (!github)
+        throw new HttpError(404, 'NOT_FOUND', 'sign-in with GitHub is not configured on this server');
+      const { accessToken } = c.req.valid('json');
+      const profile = await viaGitHub(() => github.appTokenProfile(accessToken));
+      const row = db.prepare('SELECT github_id FROM users WHERE id = ?').get(user.id) as
+        { github_id: number | null } | undefined;
+      if (!row || row.github_id !== profile.id)
+        throw new HttpError(403, 'GITHUB_ACCOUNT_MISMATCH', 'this GitHub token belongs to another account');
+      githubTokens.set(c.get('tokenHash')!, accessToken);
+      return c.json(
+        { ok: true as const, expiresAt: new Date(Date.now() + GITHUB_TOKEN_TTL_MS).toISOString() },
+        200,
+      );
     },
   );
 
