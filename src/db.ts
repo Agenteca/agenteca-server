@@ -196,6 +196,18 @@ export const MIGRATIONS: string[] = [
     SET tools = '["claude","codex","copilot","cursor","opencode","antigravity","codebuddy","deepseek","gemini","kimi","mistral","qoder","qwen","trae","zcode"]'
     WHERE declared_tools IS NULL AND tools = '["claude","codex","copilot","cursor","opencode"]';
   `,
+  // 7: descriptions in the languages of the site. A translation keeps the hash of the text it was
+  // made from: once the package changes its description, the stale translation is no longer served.
+  `
+  CREATE TABLE package_descriptions (
+    package_id INTEGER NOT NULL REFERENCES packages(id) ON DELETE CASCADE,
+    locale TEXT NOT NULL,
+    text TEXT NOT NULL,
+    source_hash TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (package_id, locale)
+  );
+  `,
 ];
 
 /** Opens the database (file or `:memory:`) and applies the missing migrations. */

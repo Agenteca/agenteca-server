@@ -189,6 +189,57 @@ describe('catalogue', () => {
     expect([missing.status, missing.body.error.code]).toEqual([422, 'PACKAGE_INVALID']);
   });
 
+  it('serves the description in the language of the visitor when it is translated', async () => {
+    const repo = await gitRepo(demoPackage('1.0.0'), 'v1.0.0');
+    const h = await harness({ [ID]: repo });
+    const id = (
+      await h.call('POST', '/api/v1/packages', { token: h.tokens.editor, body: { source: SOURCE } })
+    ).body.package.id as number;
+    const put = (language: string, text: string, token = h.tokens.editor) =>
+      h.call('PUT', `/api/v1/packages/${id}/descriptions/${language}`, { token, body: { text } });
+
+    expect((await put('es', 'Revisión de código asistida', h.tokens.reader)).status).toBe(403);
+    expect((await put('de', 'Code-Review')).status).toBe(400);
+    const saved = await put('es', 'Revisión de código asistida');
+    expect(saved.body).toMatchObject({ language: 'es', text: 'Revisión de código asistida', stale: false });
+
+    expect((await h.call('GET', `/api/v1/packages/${id}?lang=es`)).body).toMatchObject({
+      description: 'Revisión de código asistida',
+      descriptionLanguage: 'es',
+      originalDescription: 'Relecture de code assistée',
+    });
+    // No translation in this language, or none asked for: the published text.
+    for (const query of ['?lang=zh', '?lang=en', '']) {
+      expect((await h.call('GET', `/api/v1/packages/${id}${query}`)).body).toMatchObject({
+        description: 'Relecture de code assistée',
+        descriptionLanguage: null,
+        originalDescription: null,
+      });
+    }
+    const list = await h.call('GET', '/api/v1/packages?lang=es&q=revisión');
+    expect(list.body.items.map((p: { description: string }) => p.description)).toEqual([
+      'Revisión de código asistida',
+    ]);
+    expect((await h.call('GET', '/api/v1/packages?q=revisión')).body.total).toBe(0);
+
+    // A new description makes the translation stale: it is no longer served.
+    await h.call('PATCH', `/api/v1/packages/${id}`, {
+      token: h.tokens.editor,
+      body: { description: 'Relecture de code, par un collègue attentif.' },
+    });
+    expect((await h.call('GET', `/api/v1/packages/${id}?lang=es`)).body.description).toBe(
+      'Relecture de code, par un collègue attentif.',
+    );
+    expect((await h.call('GET', `/api/v1/packages/${id}/descriptions`)).body).toMatchObject({
+      original: 'Relecture de code, par un collègue attentif.',
+      items: [{ language: 'es', stale: true }],
+    });
+    expect(
+      (await h.call('DELETE', `/api/v1/packages/${id}/descriptions/es`, { token: h.tokens.editor })).status,
+    ).toBe(200);
+    expect((await h.call('GET', `/api/v1/packages/${id}/descriptions`)).body.items).toEqual([]);
+  });
+
   it('lets the publisher name a package and state its tools, and keeps them on refresh', async () => {
     // Two native plugins of different tools that both call themselves "agenteca".
     const plugin = (tool: string) => ({

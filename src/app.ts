@@ -194,7 +194,17 @@ const PackageSchema = z
         'Reference that "ahub add" can install (OpenAPM form), pinned to the latest version when it is tagged.',
     }),
     repository: z.string().openapi({ description: 'Reference of the repository, without a version.' }),
-    description: z.string().nullable(),
+    description: z.string().nullable().openapi({
+      description:
+        'In the language asked for with `lang` when the catalog has a translation, else as published.',
+    }),
+    descriptionLanguage: z.string().nullable().openapi({
+      description:
+        'Language of `description` when it is a translation (`fr`, `es`…); null for the published text.',
+    }),
+    originalDescription: z.string().nullable().openapi({
+      description: 'The description as published, when `description` is a translation.',
+    }),
     license: z.string().nullable().openapi({ description: 'SPDX identifier declared by the package.' }),
     tools: z.array(ToolSchema),
     tags: z.array(z.string()),
@@ -442,6 +452,14 @@ const SlugParam = z.object({
 
 type Env = { Variables: { user: User | null; tokenHash: string | undefined } };
 type PackageDto = z.infer<typeof PackageSchema>;
+/** Languages of the site, in which the catalog may translate the descriptions. */
+const TRANSLATED_LANGUAGES = ['fr', 'es', 'zh', 'hi'] as const;
+const LangQuery = z
+  .enum(['en', ...TRANSLATED_LANGUAGES])
+  .optional()
+  .openapi({ description: 'Language of the descriptions, when the catalog has a translation.' });
+type Lang = z.infer<typeof LangQuery>;
+const textHash = (text: string): string => createHash('sha256').update(text).digest('hex');
 type Contents = z.infer<typeof ContentsSchema>;
 
 /** Builds the HTTP application. All access logic goes through `extensions.accessPolicy`. */
@@ -610,11 +628,46 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
       mcpServers: s.mcpServers?.length ?? 0,
     };
   };
-  /** `stats`: ratings and installs of every package, when a listing already read them. */
+  type Translation = { text: string; source_hash: string };
+  /** Translations of the descriptions in a language, by package. */
+  const translationsIn = (lang: Lang): Map<number, Translation> => {
+    if (!lang || lang === 'en') return new Map();
+    const rows = db
+      .prepare('SELECT package_id, text, source_hash FROM package_descriptions WHERE locale = ?')
+      .all(lang) as Array<Translation & { package_id: number }>;
+    return new Map(rows.map((r) => [r.package_id, r]));
+  };
+  /** The description in `lang` when a translation of the current text exists, else as published. */
+  const describe = (
+    pkg: PackageRow,
+    lang: Lang,
+    translations?: Map<number, Translation>,
+  ): Pick<PackageDto, 'description' | 'descriptionLanguage' | 'originalDescription'> => {
+    const original = pkg.custom_description ?? pkg.description;
+    if (original && lang && lang !== 'en') {
+      const tr = translations
+        ? translations.get(pkg.id)
+        : (db
+            .prepare('SELECT text, source_hash FROM package_descriptions WHERE package_id = ? AND locale = ?')
+            .get(pkg.id, lang) as Translation | undefined);
+      if (tr && tr.source_hash === textHash(original))
+        return { description: tr.text, descriptionLanguage: lang, originalDescription: original };
+    }
+    return { description: original, descriptionLanguage: null, originalDescription: null };
+  };
+  /**
+   * `stats`: ratings, installs and translations of every package, when a listing already read them.
+   * `lang`: language of the description, when the catalog has a translation.
+   */
   const packageDto = (
     pkg: PackageRow,
     catalogSlug: string,
-    stats?: { ratings: Map<number, RatingSummary>; installs: Map<number, number> },
+    stats?: {
+      ratings: Map<number, RatingSummary>;
+      installs: Map<number, number>;
+      translations?: Map<number, Translation>;
+    },
+    lang?: Lang,
   ): PackageDto => {
     const source = pkg.latest_ref ? `${pkg.source}#${pkg.latest_ref}` : pkg.source;
     const latest = latestVersionRow(pkg);
@@ -624,7 +677,7 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
       name: pkg.name,
       source,
       repository: pkg.source,
-      description: pkg.custom_description ?? pkg.description,
+      ...describe(pkg, lang, stats?.translations),
       license: pkg.license,
       tools: JSON.parse(pkg.tools) as Array<z.infer<typeof ToolSchema>>,
       tags: JSON.parse(pkg.tags) as string[],
@@ -1352,6 +1405,7 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
             }),
           page: z.coerce.number().int().min(1).default(1),
           pageSize: z.coerce.number().int().min(1).max(100).default(20),
+          lang: LangQuery,
         }),
       },
       responses: {
@@ -1368,7 +1422,9 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
       },
     }),
     (c) => {
-      const { q, tool, catalog, tag, featured, collection, sort, page, pageSize } = c.req.valid('query');
+      const { q, tool, catalog, tag, featured, collection, sort, page, pageSize, lang } =
+        c.req.valid('query');
+      const translations = translationsIn(lang);
       let order: Map<number, number> | undefined;
       if (collection) {
         const col = db.prepare('SELECT id FROM collections WHERE slug = ?').get(collection) as
@@ -1400,8 +1456,9 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
         const tags = JSON.parse(r.tags) as string[];
         if (tag && !tags.some((t) => t.toLowerCase() === tag.toLowerCase())) return false;
         // The source names the publisher (anthropics/skills/…): searching for it finds its packages.
+        // A search in the language of the visitor also finds the words of the translation.
         const hay =
-          `${r.name} ${r.custom_description ?? r.description ?? ''} ${tags.join(' ')} ${r.source}`.toLowerCase();
+          `${r.name} ${r.custom_description ?? r.description ?? ''} ${translations.get(r.id)?.text ?? ''} ${tags.join(' ')} ${r.source}`.toLowerCase();
         return terms.every((t) => hay.includes(t));
       });
       // Relevance: a word in the name counts most, then in the tags, then in the description.
@@ -1447,7 +1504,7 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
         rows.sort((a, b) => score(b) - score(a) || byName(a, b));
       const items = rows
         .slice((page - 1) * pageSize, page * pageSize)
-        .map((r) => packageDto(r, slugById.get(r.catalog_id)!, { ratings, installs }));
+        .map((r) => packageDto(r, slugById.get(r.catalog_id)!, { ratings, installs, translations }, lang));
       return c.json({ items, total: rows.length, page, pageSize }, 200);
     },
   );
@@ -1609,12 +1666,137 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
       path: '/api/v1/packages/{id}',
       tags: ['Packages'],
       summary: 'Details of a package',
-      request: { params: IdParam },
+      request: { params: IdParam, query: z.object({ lang: LangQuery }) },
       responses: { 200: json(PackageSchema, 'Package'), 404: errors[404] },
     }),
     (c) => {
       const { pkg, catalog } = readablePackage(c, c.req.valid('param').id);
-      return c.json(packageDto(pkg, catalog.slug), 200);
+      return c.json(packageDto(pkg, catalog.slug, undefined, c.req.valid('query').lang), 200);
+    },
+  );
+
+  const DescriptionSchema = z
+    .object({
+      language: z.enum(TRANSLATED_LANGUAGES),
+      text: z.string(),
+      stale: z.boolean().openapi({
+        description: 'Made from an earlier description of the package: no longer served until it is updated.',
+      }),
+      updatedAt: z.string(),
+    })
+    .openapi('DescriptionTranslation');
+  const LanguageParam = IdParam.extend({
+    language: z
+      .enum(TRANSLATED_LANGUAGES)
+      .openapi({ param: { name: 'language', in: 'path' }, example: 'fr' }),
+  });
+  const translationRows = (pkg: PackageRow) => {
+    const original = pkg.custom_description ?? pkg.description ?? '';
+    return (
+      db
+        .prepare('SELECT * FROM package_descriptions WHERE package_id = ? ORDER BY locale')
+        .all(pkg.id) as Array<{ locale: string; text: string; source_hash: string; updated_at: string }>
+    ).map((r) => ({
+      language: r.locale as (typeof TRANSLATED_LANGUAGES)[number],
+      text: r.text,
+      stale: r.source_hash !== textHash(original),
+      updatedAt: r.updated_at,
+    }));
+  };
+
+  app.openapi(
+    createRoute({
+      method: 'get',
+      path: '/api/v1/packages/{id}/descriptions',
+      tags: ['Packages'],
+      summary: 'Translations of the description of a package',
+      request: { params: IdParam },
+      responses: {
+        200: json(
+          z.object({ original: z.string().nullable(), items: z.array(DescriptionSchema) }),
+          'Translations',
+        ),
+        404: errors[404],
+      },
+    }),
+    (c) => {
+      const { pkg } = readablePackage(c, c.req.valid('param').id);
+      return c.json(
+        { original: pkg.custom_description ?? pkg.description, items: translationRows(pkg) },
+        200,
+      );
+    },
+  );
+
+  app.openapi(
+    createRoute({
+      method: 'put',
+      path: '/api/v1/packages/{id}/descriptions/{language}',
+      tags: ['Packages'],
+      summary: 'Sets the translation of the description in a language (maintainer or editor)',
+      description:
+        'The translation is tied to the current description: when the package publishes another one, it is no longer served until it is translated again.',
+      security,
+      request: {
+        params: LanguageParam,
+        body: {
+          required: true,
+          content: { 'application/json': { schema: z.object({ text: z.string().trim().min(1).max(1000) }) } },
+        },
+      },
+      responses: {
+        200: json(DescriptionSchema, 'Translation saved'),
+        401: errors[401],
+        403: errors[403],
+        404: errors[404],
+        409: errors[409],
+      },
+    }),
+    (c) => {
+      const { id, language } = c.req.valid('param');
+      const { pkg, catalog } = readablePackage(c, id);
+      requireManage(c, pkg, catalog, 'package.translate');
+      const original = pkg.custom_description ?? pkg.description;
+      if (!original)
+        throw new HttpError(409, 'NO_DESCRIPTION', 'this package has no description to translate');
+      const now = new Date().toISOString();
+      db.prepare(
+        `INSERT INTO package_descriptions (package_id, locale, text, source_hash, updated_at) VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT (package_id, locale) DO UPDATE SET text = excluded.text, source_hash = excluded.source_hash, updated_at = excluded.updated_at`,
+      ).run(pkg.id, language, c.req.valid('json').text, textHash(original), now);
+      audit(c, 'package.translate', 'success', pkg.name, { language });
+      return c.json(
+        translationRows(pkg).find((t) => t.language === language)!,
+        200,
+      );
+    },
+  );
+
+  app.openapi(
+    createRoute({
+      method: 'delete',
+      path: '/api/v1/packages/{id}/descriptions/{language}',
+      tags: ['Packages'],
+      summary: 'Removes the translation of the description in a language (maintainer or editor)',
+      security,
+      request: { params: LanguageParam },
+      responses: {
+        200: json(z.object({ ok: z.literal(true) }), 'Translation removed'),
+        401: errors[401],
+        403: errors[403],
+        404: errors[404],
+      },
+    }),
+    (c) => {
+      const { id, language } = c.req.valid('param');
+      const { pkg, catalog } = readablePackage(c, id);
+      requireManage(c, pkg, catalog, 'package.translate');
+      db.prepare('DELETE FROM package_descriptions WHERE package_id = ? AND locale = ?').run(
+        pkg.id,
+        language,
+      );
+      audit(c, 'package.translate', 'success', pkg.name, { language, removed: true });
+      return c.json({ ok: true as const }, 200);
     },
   );
 
@@ -2180,14 +2362,23 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
       tags: ['Accounts'],
       summary: 'Packages added by the current user, whatever their status',
       security,
+      request: { query: z.object({ lang: LangQuery }) },
       responses: { 200: json(z.object({ items: z.array(PackageSchema) }), 'Packages'), 401: errors[401] },
     }),
     (c) => {
+      const { lang } = c.req.valid('query');
       const rows = db
         .prepare('SELECT * FROM packages WHERE owner_user_id = ? ORDER BY updated_at DESC, id DESC')
         .all(currentUser(c).id) as PackageRow[];
-      const stats = { ratings: ratingsByPackage(db), installs: installsByPackage(db) };
-      return c.json({ items: rows.map((r) => packageDto(r, catalogById(r.catalog_id).slug, stats)) }, 200);
+      const stats = {
+        ratings: ratingsByPackage(db),
+        installs: installsByPackage(db),
+        translations: translationsIn(lang),
+      };
+      return c.json(
+        { items: rows.map((r) => packageDto(r, catalogById(r.catalog_id).slug, stats, lang)) },
+        200,
+      );
     },
   );
 

@@ -311,7 +311,22 @@
             "type": [
               "string",
               "null"
-            ]
+            ],
+            "description": "In the language asked for with `lang` when the catalog has a translation, else as published."
+          },
+          "descriptionLanguage": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Language of `description` when it is a translation (`fr`, `es`…); null for the published text."
+          },
+          "originalDescription": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The description as published, when `description` is a translation."
           },
           "license": {
             "type": [
@@ -404,6 +419,8 @@
           "source",
           "repository",
           "description",
+          "descriptionLanguage",
+          "originalDescription",
           "license",
           "tools",
           "tags",
@@ -690,6 +707,36 @@
           "findings",
           "contents",
           "skipped"
+        ]
+      },
+      "DescriptionTranslation": {
+        "type": "object",
+        "properties": {
+          "language": {
+            "type": "string",
+            "enum": [
+              "fr",
+              "es",
+              "zh",
+              "hi"
+            ]
+          },
+          "text": {
+            "type": "string"
+          },
+          "stale": {
+            "type": "boolean",
+            "description": "Made from an earlier description of the package: no longer served until it is updated."
+          },
+          "updatedAt": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "language",
+          "text",
+          "stale",
+          "updatedAt"
         ]
       },
       "Version": {
@@ -2493,6 +2540,22 @@
             "required": false,
             "name": "pageSize",
             "in": "query"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "enum": [
+                "en",
+                "fr",
+                "es",
+                "zh",
+                "hi"
+              ],
+              "description": "Language of the descriptions, when the catalog has a translation."
+            },
+            "required": false,
+            "name": "lang",
+            "in": "query"
           }
         ],
         "responses": {
@@ -2759,6 +2822,22 @@
             "required": true,
             "name": "id",
             "in": "path"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "enum": [
+                "en",
+                "fr",
+                "es",
+                "zh",
+                "hi"
+              ],
+              "description": "Language of the descriptions, when the catalog has a translation."
+            },
+            "required": false,
+            "name": "lang",
+            "in": "query"
           }
         ],
         "responses": {
@@ -2943,6 +3022,270 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Insufficient rights",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/packages/{id}/descriptions": {
+      "get": {
+        "tags": [
+          "Packages"
+        ],
+        "summary": "Translations of the description of a package",
+        "parameters": [
+          {
+            "schema": {
+              "type": "integer",
+              "exclusiveMinimum": 0,
+              "example": 1
+            },
+            "required": true,
+            "name": "id",
+            "in": "path"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Translations",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "original": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/DescriptionTranslation"
+                      }
+                    }
+                  },
+                  "required": [
+                    "original",
+                    "items"
+                  ]
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/packages/{id}/descriptions/{language}": {
+      "put": {
+        "tags": [
+          "Packages"
+        ],
+        "summary": "Sets the translation of the description in a language (maintainer or editor)",
+        "description": "The translation is tied to the current description: when the package publishes another one, it is no longer served until it is translated again.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "integer",
+              "exclusiveMinimum": 0,
+              "example": 1
+            },
+            "required": true,
+            "name": "id",
+            "in": "path"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "enum": [
+                "fr",
+                "es",
+                "zh",
+                "hi"
+              ],
+              "example": "fr"
+            },
+            "required": true,
+            "name": "language",
+            "in": "path"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "text": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 1000
+                  }
+                },
+                "required": [
+                  "text"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Translation saved",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DescriptionTranslation"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Insufficient rights",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "Packages"
+        ],
+        "summary": "Removes the translation of the description in a language (maintainer or editor)",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "integer",
+              "exclusiveMinimum": 0,
+              "example": 1
+            },
+            "required": true,
+            "name": "id",
+            "in": "path"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "enum": [
+                "fr",
+                "es",
+                "zh",
+                "hi"
+              ],
+              "example": "fr"
+            },
+            "required": true,
+            "name": "language",
+            "in": "path"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Translation removed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    }
+                  },
+                  "required": [
+                    "ok"
+                  ]
                 }
               }
             }
@@ -3952,6 +4295,24 @@
         "security": [
           {
             "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "enum": [
+                "en",
+                "fr",
+                "es",
+                "zh",
+                "hi"
+              ],
+              "description": "Language of the descriptions, when the catalog has a translation."
+            },
+            "required": false,
+            "name": "lang",
+            "in": "query"
           }
         ],
         "responses": {
