@@ -3083,6 +3083,174 @@
         }
       }
     },
+    "/api/v1/packages/{id}/claim": {
+      "post": {
+        "tags": [
+          "Packages"
+        ],
+        "summary": "Claims a package listed by someone else (a maintainer of its repository)",
+        "description": "For the authors of a repository that another account listed, for example a package added by the catalog team. The caller must be signed in with GitHub and able to write to the repository. The package becomes theirs unless its current maintainer can write to the repository too: then it stays with them. With `repository`, every package of the catalog from the same repository is claimed at once, except those that stay with a maintainer of the repository (listed in `kept`). With `dryRun`, nothing changes: the answer shows what would be claimed.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "integer",
+              "exclusiveMinimum": 0,
+              "example": 1
+            },
+            "required": true,
+            "name": "id",
+            "in": "path"
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "repository": {
+                    "type": "boolean",
+                    "description": "Claims every package of the catalog from the same repository."
+                  },
+                  "dryRun": {
+                    "type": "boolean",
+                    "description": "Checks without changing anything."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Claim",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "dryRun": {
+                      "type": "boolean"
+                    },
+                    "packages": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/Package"
+                      },
+                      "description": "Packages claimed, or claimable (dryRun)."
+                    },
+                    "kept": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "integer"
+                          },
+                          "name": {
+                            "type": "string"
+                          },
+                          "owner": {
+                            "$ref": "#/components/schemas/Owner"
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "name",
+                          "owner"
+                        ]
+                      },
+                      "description": "Packages of the repository that stay with another maintainer of it."
+                    }
+                  },
+                  "required": [
+                    "dryRun",
+                    "packages",
+                    "kept"
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Insufficient rights",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable content",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "GitHub unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/packages/{id}/versions": {
       "get": {
         "tags": [

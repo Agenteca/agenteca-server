@@ -670,10 +670,14 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
     return token;
   };
   /** Checks with GitHub that the current user can write to the repository of the source. */
-  const assertMaintainer = async (c: Context<Env>, source: string): Promise<GitHubRepo> => {
+  const assertMaintainer = async (
+    c: Context<Env>,
+    source: string,
+    action = 'package.publish',
+  ): Promise<GitHubRepo> => {
     const user = currentUser(c);
     if (!github || !user.login) {
-      audit(c, 'package.publish', 'denied', source, { reason: 'no GitHub account' });
+      audit(c, action, 'denied', source, { reason: 'no GitHub account' });
       throw new HttpError(
         403,
         'GITHUB_ACCOUNT_REQUIRED',
@@ -687,8 +691,12 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
     if (repo.private)
       throw new HttpError(422, 'REPOSITORY_PRIVATE', 'a public catalog can only list public repositories');
     if (!repo.canPush) {
-      audit(c, 'package.publish', 'denied', repo.fullName, { reason: 'not a maintainer' });
-      throw new HttpError(403, 'NOT_MAINTAINER', `you need write access to ${repo.fullName} to add it`);
+      audit(c, action, 'denied', repo.fullName, { reason: 'not a maintainer' });
+      throw new HttpError(
+        403,
+        'NOT_MAINTAINER',
+        `you need write access to ${repo.fullName} to ${action === 'package.claim' ? 'claim it' : 'add it'}`,
+      );
     }
     return repo;
   };
@@ -1642,6 +1650,135 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
             catalog.slug,
           ),
           versions: result.versions,
+        },
+        200,
+      );
+    },
+  );
+
+  app.openapi(
+    createRoute({
+      method: 'post',
+      path: '/api/v1/packages/{id}/claim',
+      tags: ['Packages'],
+      summary: 'Claims a package listed by someone else (a maintainer of its repository)',
+      description:
+        'For the authors of a repository that another account listed, for example a package added by the catalog team. The caller must be signed in with GitHub and able to write to the repository. The package becomes theirs unless its current maintainer can write to the repository too: then it stays with them. With `repository`, every package of the catalog from the same repository is claimed at once, except those that stay with a maintainer of the repository (listed in `kept`). With `dryRun`, nothing changes: the answer shows what would be claimed.',
+      security,
+      request: {
+        params: IdParam,
+        body: {
+          required: false,
+          content: {
+            'application/json': {
+              schema: z.object({
+                repository: z
+                  .boolean()
+                  .optional()
+                  .openapi({ description: 'Claims every package of the catalog from the same repository.' }),
+                dryRun: z.boolean().optional().openapi({ description: 'Checks without changing anything.' }),
+              }),
+            },
+          },
+        },
+      },
+      responses: {
+        200: json(
+          z.object({
+            dryRun: z.boolean(),
+            packages: z
+              .array(PackageSchema)
+              .openapi({ description: 'Packages claimed, or claimable (dryRun).' }),
+            kept: z
+              .array(z.object({ id: z.number().int(), name: z.string(), owner: OwnerSchema.nullable() }))
+              .openapi({
+                description: 'Packages of the repository that stay with another maintainer of it.',
+              }),
+          }),
+          'Claim',
+        ),
+        401: errors[401],
+        403: errors[403],
+        404: errors[404],
+        409: errors[409],
+        422: errors[422],
+        429: errors[429],
+        502: errors[502],
+      },
+    }),
+    async (c) => {
+      const { pkg, catalog } = readablePackage(c, c.req.valid('param').id);
+      const body =
+        (c.req.header('content-type')?.includes('application/json') ? c.req.valid('json') : {}) ?? {};
+      const user = currentUser(c);
+      if (pkg.status === 'removed')
+        throw new HttpError(409, 'PACKAGE_REMOVED', 'a package taken down by a moderator cannot be claimed');
+      if (!body.repository && pkg.owner_user_id === user.id)
+        throw new HttpError(409, 'ALREADY_OWNER', 'you already maintain this package');
+      require(c, 'package.submit', catalog);
+      takeAttempt(c);
+      const repo = await assertMaintainer(c, pkg.source, 'package.claim');
+      const [owner, name] = repo.fullName.split('/') as [string, string];
+      const sameRepo = (p: PackageRow): boolean => {
+        const r = repositoryOf(p.source, githubHost!);
+        return r !== undefined && `${r.owner}/${r.repo}`.toLowerCase() === repo.fullName.toLowerCase();
+      };
+      const candidates = body.repository
+        ? (
+            db
+              .prepare("SELECT * FROM packages WHERE catalog_id = ? AND status != 'removed' ORDER BY name")
+              .all(catalog.id) as PackageRow[]
+          ).filter(sameRepo)
+        : [pkg];
+      // Whether each current maintainer can write to the repository: asked once per account.
+      const maintains = new Map<number, boolean>();
+      const claimable: PackageRow[] = [];
+      const kept: PackageRow[] = [];
+      for (const p of candidates) {
+        if (p.owner_user_id === user.id) continue;
+        let ownerMaintains = false;
+        if (p.owner_user_id !== null) {
+          if (!maintains.has(p.owner_user_id)) {
+            const login = (
+              db.prepare('SELECT github_login FROM users WHERE id = ?').get(p.owner_user_id) as
+                { github_login: string | null } | undefined
+            )?.github_login;
+            maintains.set(
+              p.owner_user_id,
+              login ? await viaGitHub(() => github!.canPushAs(githubToken(c), owner, name, login)) : false,
+            );
+          }
+          ownerMaintains = maintains.get(p.owner_user_id)!;
+        }
+        (ownerMaintains ? kept : claimable).push(p);
+      }
+      if (!body.repository && kept.length > 0) {
+        audit(c, 'package.claim', 'denied', pkg.name, {
+          reason: 'maintained by a maintainer of the repository',
+        });
+        throw new HttpError(
+          409,
+          'OWNER_IS_MAINTAINER',
+          `this package is maintained by @${ownerDto(pkg.owner_user_id)?.login}, who can write to ${repo.fullName}; ask them to hand it over`,
+        );
+      }
+      if (!body.dryRun && claimable.length > 0) {
+        const claim = db.prepare('UPDATE packages SET owner_user_id = ? WHERE id = ?');
+        db.transaction(() => {
+          for (const p of claimable) claim.run(user.id, p.id);
+        })();
+        for (const p of claimable)
+          audit(c, 'package.claim', 'success', p.name, {
+            catalog: catalog.slug,
+            repository: repo.fullName,
+            previousOwner: ownerDto(p.owner_user_id)?.login ?? null,
+          });
+      }
+      return c.json(
+        {
+          dryRun: body.dryRun === true,
+          packages: claimable.map((p) => packageDto(packageById(p.id), catalog.slug)),
+          kept: kept.map((p) => ({ id: p.id, name: p.name, owner: ownerDto(p.owner_user_id) })),
         },
         200,
       );

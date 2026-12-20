@@ -24,6 +24,7 @@ function fakeGitHub(): { options: GitHubOptions; calls: string[] } {
   const repos: Record<string, { private?: boolean; push: Record<string, boolean> }> = {
     'acme/demo-pack': { push: { alice: true, Agenteca: true, carol: true } },
     'acme/secret': { private: true, push: { alice: true } },
+    'acme/kit': { push: { alice: true, carol: true } },
   };
   const calls: string[] = [];
   const fakeFetch = (async (input: string | URL | Request, init?: RequestInit) => {
@@ -70,6 +71,16 @@ function fakeGitHub(): { options: GitHubOptions; calls: string[] } {
           permissions: { admin: false, push: r.push[me.login] === true },
         })),
       );
+    const perm =
+      /^https:\/\/api\.github\.com\/repos\/([^/]+)\/([^/]+)\/collaborators\/([^/]+)\/permission$/.exec(url);
+    if (perm) {
+      const r = repos[`${perm[1]}/${perm[2]}`];
+      if (!r || r.push[me.login] !== true) return json(403, { message: 'Must have push access' });
+      const login = decodeURIComponent(perm[3]!);
+      if (!Object.values(users).some((u) => u.login === login)) return json(404, { message: 'Not Found' });
+      const write = r.push[login] === true;
+      return json(200, { permission: write ? 'write' : 'read', role_name: write ? 'write' : 'read' });
+    }
     const m = /^https:\/\/api\.github\.com\/repos\/([^/]+)\/([^/]+)$/.exec(url);
     if (m) {
       const r = repos[`${m[1]}/${m[2]}`];
@@ -200,6 +211,7 @@ describe('packages added by their maintainers', () => {
     const repos = await h.call('GET', '/api/v1/me/github/repositories', { token: alice });
     expect(repos.body.items).toEqual([
       expect.objectContaining({ fullName: 'acme/demo-pack', packages: [{ id: pkg.id, name: 'demo-pack' }] }),
+      expect.objectContaining({ fullName: 'acme/kit', packages: [] }),
     ]);
   });
 
@@ -555,5 +567,93 @@ describe('a repository listed once', () => {
     });
     expect([renamed.status, renamed.body.error.code]).toEqual([409, 'ALREADY_LISTED']);
     expect((await h.call('GET', '/api/v1/packages')).body.total).toBe(1);
+  });
+});
+
+describe('packages claimed by their authors', () => {
+  const skill = (name: string) => ({
+    [`${name}/SKILL.md`]: `---\nname: ${name}\ndescription: Skill ${name}.\n---\n\nDo ${name}.\n`,
+  });
+  async function claimSetup() {
+    const kit = await gitRepo({ ...skill('one'), ...skill('two'), ...skill('three'), LICENSE: 'MIT\n' });
+    const gh = fakeGitHub();
+    const h = await harness({ 'github.com/acme/kit': kit }, undefined, { github: gh.options });
+    const signIn = async (who: string) =>
+      (
+        await h.call('POST', '/api/v1/auth/github', {
+          body: { code: `code-${who}`, redirectUri: 'https://agenteca.example/auth/github/callback' },
+        })
+      ).body.token as string;
+    const root = await signIn('root');
+    const ids: Record<string, number> = {};
+    for (const [name, token] of [
+      ['one', root],
+      ['two', root],
+      ['three', h.tokens.editor],
+    ] as const) {
+      const res = await h.call('POST', '/api/v1/packages', { token, body: { source: `acme/kit/${name}` } });
+      expect(res.status).toBe(201);
+      ids[name] = res.body.package.id;
+    }
+    return { h, gh, signIn, ids };
+  }
+  const owner = async (h: Awaited<ReturnType<typeof claimSetup>>['h'], id: number) =>
+    (await h.call('GET', `/api/v1/packages/${id}`)).body.owner?.login ?? null;
+
+  it('hands a package listed by the catalog team to a maintainer of its repository', async () => {
+    const { h, signIn, ids } = await claimSetup();
+    const alice = await signIn('alice');
+    const bob = await signIn('bob');
+
+    expect((await h.call('POST', `/api/v1/packages/${ids.one}/claim`)).status).toBe(401);
+    const denied = await h.call('POST', `/api/v1/packages/${ids.one}/claim`, { token: bob });
+    expect([denied.status, denied.body.error.code]).toEqual([403, 'NOT_MAINTAINER']);
+    const local = await h.call('POST', `/api/v1/packages/${ids.one}/claim`, { token: h.tokens.reader });
+    expect([local.status, local.body.error.code]).toEqual([403, 'GITHUB_ACCOUNT_REQUIRED']);
+
+    const preview = await h.call('POST', `/api/v1/packages/${ids.one}/claim`, {
+      token: alice,
+      body: { repository: true, dryRun: true },
+    });
+    expect(preview.status).toBe(200);
+    expect(preview.body.dryRun).toBe(true);
+    expect(preview.body.packages.map((p: { name: string }) => p.name)).toEqual(['one', 'three', 'two']);
+    expect(await owner(h, ids.one!)).toBe('Agenteca');
+
+    const claimed = await h.call('POST', `/api/v1/packages/${ids.one}/claim`, { token: alice });
+    expect(claimed.status).toBe(200);
+    expect(claimed.body.packages).toEqual([
+      expect.objectContaining({ name: 'one', owner: expect.objectContaining({ login: 'alice' }) }),
+    ]);
+    expect(await owner(h, ids.one!)).toBe('alice');
+    expect(await owner(h, ids.two!)).toBe('Agenteca');
+    const mine = await h.call('GET', '/api/v1/me/packages', { token: alice });
+    expect(mine.body.items.map((p: { name: string }) => p.name)).toEqual(['one']);
+    const again = await h.call('POST', `/api/v1/packages/${ids.one}/claim`, { token: alice });
+    expect([again.status, again.body.error.code]).toEqual([409, 'ALREADY_OWNER']);
+  });
+
+  it('leaves a package with a maintainer who can write to the repository', async () => {
+    const { h, signIn, ids } = await claimSetup();
+    const alice = await signIn('alice');
+    const carol = await signIn('carol');
+    await h.call('POST', `/api/v1/packages/${ids.one}/claim`, { token: alice });
+
+    const refused = await h.call('POST', `/api/v1/packages/${ids.one}/claim`, { token: carol });
+    expect([refused.status, refused.body.error.code]).toEqual([409, 'OWNER_IS_MAINTAINER']);
+    expect(refused.body.error.message).toContain('@alice');
+
+    const all = await h.call('POST', `/api/v1/packages/${ids.two}/claim`, {
+      token: carol,
+      body: { repository: true },
+    });
+    expect(all.status).toBe(200);
+    expect(all.body.packages.map((p: { name: string }) => p.name)).toEqual(['three', 'two']);
+    expect(all.body.kept).toEqual([
+      { id: ids.one, name: 'one', owner: expect.objectContaining({ login: 'alice' }) },
+    ]);
+    expect(await owner(h, ids.one!)).toBe('alice');
+    expect(await owner(h, ids.two!)).toBe('carol');
+    expect(await owner(h, ids.three!)).toBe('carol');
   });
 });

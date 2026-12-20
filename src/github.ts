@@ -187,6 +187,22 @@ export class GitHubClient {
     return GitHubClient.repo(body);
   }
 
+  /**
+   * Whether another GitHub account can write to the repository. GitHub answers only callers who
+   * can write to it themselves; an unknown account cannot write.
+   */
+  async canPushAs(token: string, owner: string, repo: string, login: string): Promise<boolean> {
+    const { status, body } = await this.api<{ permission?: string; role_name?: string }>(
+      token,
+      `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/collaborators/${encodeURIComponent(login)}/permission`,
+    );
+    if (status === 404) return false;
+    if (status !== 200)
+      throw new GitHubError('GITHUB_UNAVAILABLE', `cannot read the permissions of ${login} (${status})`);
+    const level = body.role_name ?? body.permission ?? 'none';
+    return level === 'admin' || level === 'maintain' || level === 'write';
+  }
+
   /** Public repositories the user can write to, most recently pushed first. */
   async writableRepositories(token: string): Promise<GitHubRepo[]> {
     const { status, body } = await this.api<RawRepo[]>(
