@@ -156,6 +156,7 @@ describe('catalogue', () => {
         'codebuddy',
         'deepseek',
         'gemini',
+        'junie',
         'kimi',
         'mistral',
         'qoder',

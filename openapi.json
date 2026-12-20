@@ -185,6 +185,7 @@
           "codebuddy",
           "deepseek",
           "gemini",
+          "junie",
           "kimi",
           "mistral",
           "qoder",
@@ -2650,7 +2651,7 @@
                       "$ref": "#/components/schemas/Tool"
                     },
                     "minItems": 1,
-                    "maxItems": 15,
+                    "maxItems": 16,
                     "description": "Compatible tools, for a package that does not declare them (for example a native plugin of a single tool). Kept when the package is refreshed.",
                     "example": [
                       "claude"
@@ -2995,7 +2996,7 @@
                       "$ref": "#/components/schemas/Tool"
                     },
                     "minItems": 1,
-                    "maxItems": 15
+                    "maxItems": 16
                   },
                   "featured": {
                     "type": "boolean"

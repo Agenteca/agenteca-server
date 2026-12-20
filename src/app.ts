@@ -126,6 +126,7 @@ const ToolSchema = z
     'codebuddy',
     'deepseek',
     'gemini',
+    'junie',
     'kimi',
     'mistral',
     'qoder',

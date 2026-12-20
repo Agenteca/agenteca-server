@@ -532,7 +532,7 @@ describe('database migrations', () => {
     const tools = (db.prepare('SELECT tools FROM packages ORDER BY id').all() as { tools: string }[]).map(
       (r) => (JSON.parse(r.tools) as string[]).length,
     );
-    expect(tools).toEqual([15, 5, 1]);
+    expect(tools).toEqual([16, 5, 1]);
     db.close();
   });
 });

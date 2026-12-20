@@ -208,6 +208,14 @@ export const MIGRATIONS: string[] = [
     PRIMARY KEY (package_id, locale)
   );
   `,
+  // 8: Junie, the coding agent of JetBrains (ahub 0.5.0). Packages whose tools were inferred
+  // become compatible with it, as in migration 6.
+  `
+  UPDATE packages
+    SET tools = '["claude","codex","copilot","cursor","opencode","antigravity","codebuddy","deepseek","gemini","junie","kimi","mistral","qoder","qwen","trae","zcode"]'
+    WHERE declared_tools IS NULL
+      AND tools = '["claude","codex","copilot","cursor","opencode","antigravity","codebuddy","deepseek","gemini","kimi","mistral","qoder","qwen","trae","zcode"]';
+  `,
 ];
 
 /** Opens the database (file or `:memory:`) and applies the missing migrations. */
