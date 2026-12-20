@@ -166,6 +166,29 @@ describe('catalogue', () => {
     });
   });
 
+  it('indexes the default branch when no tagged version holds the folder (monorepo)', async () => {
+    // The tags version the command line of the repository; the skill folder came later.
+    const repo = await gitRepo({ 'package.json': '{"name":"cli","version":"1.0.0"}\n' }, 'v1.0.0');
+    await commit(repo, { 'skills/tool/SKILL.md': '---\nname: tool\ndescription: Un outil.\n---\nCorps\n' });
+    const h = await harness({ 'github.com/acme/mono': repo });
+    const created = await h.call('POST', '/api/v1/packages', {
+      token: h.tokens.editor,
+      body: { source: 'acme/mono/skills/tool' },
+    });
+    expect(created.status).toBe(201);
+    expect(created.body.package).toMatchObject({
+      name: 'tool',
+      latestVersion: 'main',
+      source: 'acme/mono/skills/tool',
+    });
+    expect(created.body.skipped).toEqual([]);
+    const missing = await h.call('POST', '/api/v1/packages', {
+      token: h.tokens.editor,
+      body: { source: 'acme/mono/skills/absent' },
+    });
+    expect([missing.status, missing.body.error.code]).toEqual([422, 'PACKAGE_INVALID']);
+  });
+
   it('lets the publisher name a package and state its tools, and keeps them on refresh', async () => {
     // Two native plugins of different tools that both call themselves "agenteca".
     const plugin = (tool: string) => ({

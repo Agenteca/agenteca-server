@@ -233,6 +233,24 @@ export async function inspectSource(source: string, opts: IndexerOptions = {}): 
       skipped.push({ ref: t.ref ?? 'HEAD', reason: e instanceof Error ? e.message : String(e) });
     }
   }
+  // In a repository whose tags version something else (a monorepo), or predate the folder, no
+  // tagged version holds the package: its default branch stands in for a version.
+  let fromTags = ordered.length > 0;
+  if (versions.length === 0 && fromTags) {
+    try {
+      const info = await inspectPackage(ctx, base, { includeText: true });
+      versions.push({
+        version: refs.defaultBranch ?? 'HEAD',
+        ref: refs.defaultBranch ?? 'HEAD',
+        info,
+        readme: await readReadme(ref, ctx, info.commit),
+      });
+      fromTags = false;
+      skipped.length = 0;
+    } catch (e) {
+      skipped.push({ ref: refs.defaultBranch ?? 'HEAD', reason: e instanceof Error ? e.message : String(e) });
+    }
+  }
   if (versions.length === 0) {
     throw new IndexError(
       422,
@@ -252,7 +270,7 @@ export async function inspectSource(source: string, opts: IndexerOptions = {}): 
     nativePlugin: summary.layout === 'plugin',
     versions,
     latestClean: clean === -1 ? undefined : clean,
-    hasTags: ordered.length > 0,
+    hasTags: fromTags,
     skipped,
   };
 }
