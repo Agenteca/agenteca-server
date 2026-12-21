@@ -710,6 +710,56 @@
           "skipped"
         ]
       },
+      "Quality": {
+        "type": "object",
+        "properties": {
+          "passed": {
+            "type": "integer",
+            "description": "Checks fully met."
+          },
+          "total": {
+            "type": "integer"
+          },
+          "checks": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "enum": [
+                    "scan",
+                    "versions",
+                    "description",
+                    "license",
+                    "readme",
+                    "tools"
+                  ],
+                  "description": "scan: the security scan of the latest version raises nothing; versions: it comes from a version tag; description: at least 40 characters; license: declared or found; readme: the package has one; tools: it installs something into every supported tool."
+                },
+                "status": {
+                  "type": "string",
+                  "enum": [
+                    "ok",
+                    "partial",
+                    "missing"
+                  ]
+                }
+              },
+              "required": [
+                "id",
+                "status"
+              ]
+            }
+          }
+        },
+        "required": [
+          "passed",
+          "total",
+          "checks"
+        ],
+        "description": "What makes a package easy to trust and to install, shown to its maintainer. Not a ranking."
+      },
       "DescriptionTranslation": {
         "type": "object",
         "properties": {
@@ -3060,6 +3110,91 @@
         }
       }
     },
+    "/api/v1/packages/{id}/quality": {
+      "get": {
+        "tags": [
+          "Packages"
+        ],
+        "summary": "Quality checklist of a package",
+        "parameters": [
+          {
+            "schema": {
+              "type": "integer",
+              "exclusiveMinimum": 0,
+              "example": 1
+            },
+            "required": true,
+            "name": "id",
+            "in": "path"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Quality",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Quality"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/packages/{id}/badge.svg": {
+      "get": {
+        "tags": [
+          "Packages"
+        ],
+        "summary": "Badge for the README of a package",
+        "description": "SVG image \"Agenteca | 16 tools · ★ 4.5\": the number of tools the package installs into, and its rating when it has one. Kept an hour by browsers and image proxies.",
+        "parameters": [
+          {
+            "schema": {
+              "type": "integer",
+              "exclusiveMinimum": 0,
+              "example": 1
+            },
+            "required": true,
+            "name": "id",
+            "in": "path"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Badge",
+            "content": {
+              "image/svg+xml": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/packages/{id}/descriptions": {
       "get": {
         "tags": [
@@ -4327,7 +4462,29 @@
                     "items": {
                       "type": "array",
                       "items": {
-                        "$ref": "#/components/schemas/Package"
+                        "allOf": [
+                          {
+                            "$ref": "#/components/schemas/Package"
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "quality": {
+                                "allOf": [
+                                  {
+                                    "$ref": "#/components/schemas/Quality"
+                                  },
+                                  {
+                                    "description": "Its quality checklist."
+                                  }
+                                ]
+                              }
+                            },
+                            "required": [
+                              "quality"
+                            ]
+                          }
+                        ]
                       }
                     }
                   },

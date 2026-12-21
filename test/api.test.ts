@@ -167,6 +167,38 @@ describe('catalogue', () => {
     });
   });
 
+  it('gives its maintainer a quality checklist and a badge for the README', async () => {
+    const repo = await gitRepo({ 'SKILL.md': '---\nname: solo\ndescription: Un skill seul.\n---\nCorps\n' });
+    const h = await harness({ 'github.com/acme/solo': repo });
+    const created = await h.call('POST', '/api/v1/packages', {
+      token: h.tokens.editor,
+      body: { source: 'acme/solo' },
+    });
+    const id = created.body.package.id;
+
+    const quality = await h.call('GET', `/api/v1/packages/${id}/quality`);
+    expect(quality.status).toBe(200);
+    expect(quality.body).toEqual({
+      passed: 2,
+      total: 6,
+      checks: [
+        { id: 'scan', status: 'ok' },
+        { id: 'versions', status: 'missing' },
+        { id: 'description', status: 'partial' },
+        { id: 'license', status: 'missing' },
+        { id: 'readme', status: 'missing' },
+        { id: 'tools', status: 'ok' },
+      ],
+    });
+    const mine = await h.call('GET', '/api/v1/me/packages', { token: h.tokens.editor });
+    expect(mine.body.items[0].quality).toEqual(quality.body);
+
+    const badge = await h.call('GET', `/api/v1/packages/${id}/badge.svg`);
+    expect(badge.status).toBe(200);
+    expect(badge.body).toMatch(/^<svg [^>]*role="img" aria-label="Agenteca: 16 tools">/);
+    expect((await h.call('GET', '/api/v1/packages/9999/badge.svg')).status).toBe(404);
+  });
+
   it('indexes the default branch when no tagged version holds the folder (monorepo)', async () => {
     // The tags version the command line of the repository; the skill folder came later.
     const repo = await gitRepo({ 'package.json': '{"name":"cli","version":"1.0.0"}\n' }, 'v1.0.0');

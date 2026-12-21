@@ -2,6 +2,8 @@ import { createHash } from 'node:crypto';
 import { AHUB_VERSION, type Catalog, exportMarketplace, type MarketplaceFormat } from '@agenteca/core';
 import { handleMcpRequest } from './mcp.js';
 import { OPENCODE_HUB_SKILL } from './opencode-skill.js';
+import { badgeSvg, packageBadge } from './badge.js';
+import { qualityOf } from './quality.js';
 import { createRoute, OpenAPIHono, z } from '@hono/zod-openapi';
 import type { Context } from 'hono';
 import {
@@ -236,6 +238,23 @@ const PackageSchema = z
     updatedAt: z.string(),
   })
   .openapi('Package');
+const QualitySchema = z
+  .object({
+    passed: z.number().int().openapi({ description: 'Checks fully met.' }),
+    total: z.number().int(),
+    checks: z.array(
+      z.object({
+        id: z.enum(['scan', 'versions', 'description', 'license', 'readme', 'tools']).openapi({
+          description:
+            'scan: the security scan of the latest version raises nothing; versions: it comes from a version tag; description: at least 40 characters; license: declared or found; readme: the package has one; tools: it installs something into every supported tool.',
+        }),
+        status: z.enum(['ok', 'partial', 'missing']),
+      }),
+    ),
+  })
+  .openapi('Quality', {
+    description: 'What makes a package easy to trust and to install, shown to its maintainer. Not a ranking.',
+  });
 const FindingSchema = z
   .object({
     ruleId: z.string(),
@@ -1676,6 +1695,55 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
     },
   );
 
+  const qualityFor = (pkg: PackageRow) => {
+    const latest = latestVersionRow(pkg);
+    return qualityOf({
+      scan: scanOf(latest),
+      tagged: pkg.latest_ref !== null,
+      description: pkg.custom_description ?? pkg.description,
+      license: pkg.license,
+      readme: Boolean(latest?.readme?.trim()),
+      tools: (JSON.parse(pkg.tools) as string[]).length,
+      allTools: ToolSchema.options.length,
+    });
+  };
+
+  app.openapi(
+    createRoute({
+      method: 'get',
+      path: '/api/v1/packages/{id}/quality',
+      tags: ['Packages'],
+      summary: 'Quality checklist of a package',
+      request: { params: IdParam },
+      responses: { 200: json(QualitySchema, 'Quality'), 404: errors[404] },
+    }),
+    (c) => c.json(qualityFor(readablePackage(c, c.req.valid('param').id).pkg), 200),
+  );
+
+  app.openapi(
+    createRoute({
+      method: 'get',
+      path: '/api/v1/packages/{id}/badge.svg',
+      tags: ['Packages'],
+      summary: 'Badge for the README of a package',
+      description:
+        'SVG image "Agenteca | 16 tools · ★ 4.5": the number of tools the package installs into, and its rating when it has one. Kept an hour by browsers and image proxies.',
+      request: { params: IdParam },
+      responses: {
+        200: { content: { 'image/svg+xml': { schema: z.string() } }, description: 'Badge' },
+        404: errors[404],
+      },
+    }),
+    (c) => {
+      const { pkg } = readablePackage(c, c.req.valid('param').id);
+      const svg = badgeSvg(packageBadge((JSON.parse(pkg.tools) as string[]).length, ratingOf(db, pkg.id)));
+      return c.body(svg, 200, {
+        'content-type': 'image/svg+xml; charset=utf-8',
+        'cache-control': 'public, max-age=3600',
+      });
+    },
+  );
+
   const DescriptionSchema = z
     .object({
       language: z.enum(TRANSLATED_LANGUAGES),
@@ -2364,7 +2432,19 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
       summary: 'Packages added by the current user, whatever their status',
       security,
       request: { query: z.object({ lang: LangQuery }) },
-      responses: { 200: json(z.object({ items: z.array(PackageSchema) }), 'Packages'), 401: errors[401] },
+      responses: {
+        200: json(
+          z.object({
+            items: z.array(
+              PackageSchema.extend({
+                quality: QualitySchema.openapi({ description: 'Its quality checklist.' }),
+              }),
+            ),
+          }),
+          'Packages',
+        ),
+        401: errors[401],
+      },
     }),
     (c) => {
       const { lang } = c.req.valid('query');
@@ -2377,7 +2457,12 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
         translations: translationsIn(lang),
       };
       return c.json(
-        { items: rows.map((r) => packageDto(r, catalogById(r.catalog_id).slug, stats, lang)) },
+        {
+          items: rows.map((r) => ({
+            ...packageDto(r, catalogById(r.catalog_id).slug, stats, lang),
+            quality: qualityFor(r),
+          })),
+        },
         200,
       );
     },

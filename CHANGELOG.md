@@ -11,6 +11,8 @@ This project follows [Semantic Versioning](https://semver.org/) and the
 
 ### Added
 
+- `GET /api/v1/packages/{id}/badge.svg`: a badge for the README of a package, « Agenteca | 16 tools · ★ 4.5 » (the tools it installs into, its rating when it has one), kept an hour by browsers and image proxies.
+- `GET /api/v1/packages/{id}/quality`, and `quality` on each item of `/api/v1/me/packages`: a checklist for the maintainer (scan without alerts, versions from tags, a description of 40 characters or more, a license, a README, every tool), each check `ok`, `partial` or `missing`. Not a ranking between packages.
 - Ten new tools in the API and the MCP server: Antigravity (`antigravity`), CodeBuddy (`codebuddy`), DeepSeek Harness (`deepseek`), Gemini CLI (`gemini`), Kimi Code (`kimi`), Mistral Vibe (`mistral`), Qoder (`qoder`), Qwen Code (`qwen`), TRAE (`trae`) and ZCode (`zcode`). Migration 6 extends the inferred tools of the packages already indexed to them (tools stated by a publisher are kept).
 - The marketplace export has its own `MarketplaceFormat` parameter (Claude Code, Codex, Copilot CLI, Cursor): a tool with no native marketplace format is refused instead of failing.
 - Sign-in of the command line (`ahub login`): `POST /api/v1/auth/github/token` takes a GitHub token from the device flow of the server's GitHub app (checked with its client secret; a token of another app is refused) and returns an API token named `ahub`; `PUT` on the same path confirms the GitHub access of that token for an hour, for the same GitHub account only. `/api/v1/auth/providers` gives the device-flow addresses.
