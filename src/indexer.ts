@@ -183,14 +183,22 @@ async function readLicense(
 /**
  * Tools declared by the package itself; failing that, every supported tool. A publisher can state
  * them explicitly (a native plugin of a single tool declares no target), and that choice is kept.
+ * Either way, the tools for which an installation would write nothing are left out (an agent for a
+ * tool without agents, a hook that runs a script of the package): the catalog does not promise them.
  */
-export function toolsFromSummary(summary: { declaredTargets?: string[] }): string[] {
+export function toolsFromSummary(summary: {
+  declaredTargets?: string[];
+  deployableTargets?: string[];
+}): string[] {
   const declared = summary.declaredTargets?.filter((t) =>
     (SUPPORTED_TARGETS as readonly string[]).includes(t),
   );
-  return declared && declared.length > 0 && !summary.declaredTargets!.includes('all')
-    ? declared
-    : [...SUPPORTED_TARGETS];
+  const tools =
+    declared && declared.length > 0 && !summary.declaredTargets!.includes('all')
+      ? declared
+      : [...SUPPORTED_TARGETS];
+  const deployable = summary.deployableTargets;
+  return deployable ? tools.filter((t) => deployable.includes(t)) : tools;
 }
 
 /** Reads a repository: its tags, then for each version kept the manifest, the content and the scan. Nothing is executed or written. */

@@ -71,3 +71,26 @@ describe('license of a package that does not declare one', () => {
     expect((await inspectSource('github.com/acme/declared', indexer)).license).toBe('Apache-2.0');
   });
 });
+
+describe('tools a package is listed for', () => {
+  it('leaves out the tools for which it installs nothing', async () => {
+    const { toolsFromSummary } = await import('../src/index.js');
+    expect(toolsFromSummary({})).toContain('deepseek');
+    expect(toolsFromSummary({ deployableTargets: ['claude', 'codex'] })).toEqual(['claude', 'codex']);
+    expect(
+      toolsFromSummary({ declaredTargets: ['claude', 'cursor'], deployableTargets: ['claude'] }),
+    ).toEqual(['claude']);
+    expect(toolsFromSummary({ deployableTargets: [] })).toEqual([]);
+  });
+
+  it('reads them from the package itself when indexing it', async () => {
+    const repo = await gitRepo({
+      'apm.yml': 'name: only-agent\nversion: 1.0.0\n',
+      '.apm/agents/reviewer.agent.md': '---\ndescription: Reviews.\n---\n\nReview the code.\n',
+    });
+    const { indexer } = await harness({ 'github.com/acme/only-agent': repo });
+    const insp = await inspectSource('github.com/acme/only-agent', indexer);
+    expect(insp.inferredTools).toContain('claude');
+    expect(insp.inferredTools).not.toContain('deepseek');
+  });
+});

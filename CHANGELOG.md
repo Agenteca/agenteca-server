@@ -5,6 +5,10 @@ This project follows [Semantic Versioning](https://semver.org/) and the
 
 ## [Unreleased]
 
+### Changed
+
+- The tools a package is listed for leave out those for which installing it writes nothing (`deployableTargets` of `@agenteca/core`): an agent for a tool without agents, a package whose only hook runs one of its scripts. The automatic refresh corrects the packages already indexed.
+
 ### Added
 
 - Ten new tools in the API and the MCP server: Antigravity (`antigravity`), CodeBuddy (`codebuddy`), DeepSeek Harness (`deepseek`), Gemini CLI (`gemini`), Kimi Code (`kimi`), Mistral Vibe (`mistral`), Qoder (`qoder`), Qwen Code (`qwen`), TRAE (`trae`) and ZCode (`zcode`). Migration 6 extends the inferred tools of the packages already indexed to them (tools stated by a publisher are kept).
