@@ -84,12 +84,15 @@ describe('tools a package is listed for', () => {
   });
 
   it('reads them from the package itself when indexing it', async () => {
+    // A hook alone: DeepSeek Harness reads only skills.
     const repo = await gitRepo({
-      'apm.yml': 'name: only-agent\nversion: 1.0.0\n',
-      '.apm/agents/reviewer.agent.md': '---\ndescription: Reviews.\n---\n\nReview the code.\n',
+      'apm.yml': 'name: only-hook\nversion: 1.0.0\n',
+      '.apm/hooks/notify.json': JSON.stringify({
+        hooks: { Stop: [{ hooks: [{ type: 'command', command: 'echo fin' }] }] },
+      }),
     });
-    const { indexer } = await harness({ 'github.com/acme/only-agent': repo });
-    const insp = await inspectSource('github.com/acme/only-agent', indexer);
+    const { indexer } = await harness({ 'github.com/acme/only-hook': repo });
+    const insp = await inspectSource('github.com/acme/only-hook', indexer);
     expect(insp.inferredTools).toContain('claude');
     expect(insp.inferredTools).not.toContain('deepseek');
   });

@@ -50,6 +50,9 @@ describe('catalogue', () => {
     expect((await h.call('GET', '/api/v1/packages?tool=cursor')).body.total).toBe(1);
     expect((await h.call('GET', '/api/v1/packages?tool=codex')).body.total).toBe(0);
     expect((await h.call('GET', '/api/v1/packages?tool=emacs')).status).toBe(400);
+    expect((await h.call('GET', '/api/v1/packages?author=ACME')).body.total).toBe(1);
+    expect((await h.call('GET', '/api/v1/packages?author=someone-else')).body.total).toBe(0);
+    expect((await h.call('GET', '/api/v1/packages?author=a/b')).status).toBe(400);
 
     const versions = await h.call('GET', `/api/v1/packages/${id}/versions`);
     expect(versions.body.items.map((v: any) => [v.version, v.ref, v.scanBlocked])).toEqual([

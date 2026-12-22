@@ -481,6 +481,13 @@ const LangQuery = z
   .openapi({ description: 'Language of the descriptions, when the catalog has a translation.' });
 type Lang = z.infer<typeof LangQuery>;
 const textHash = (text: string): string => createHash('sha256').update(text).digest('hex');
+/** Account or organisation that owns the GitHub repository of a source (`owner/repo/…`); none elsewhere. */
+const repositoryOwner = (source: string): string | undefined => {
+  const parts = source.split('/');
+  if (parts[0] === 'github.com') parts.shift();
+  else if (parts[0]?.includes('.')) return undefined;
+  return parts[0] && parts[1] ? parts[0] : undefined;
+};
 type Contents = z.infer<typeof ContentsSchema>;
 
 /** Builds the HTTP application. All access logic goes through `extensions.accessPolicy`. */
@@ -1402,6 +1409,14 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
             description: 'Keeps only the packages compatible with this tool.',
           }),
           catalog: z.string().optional(),
+          author: z
+            .string()
+            .regex(/^[A-Za-z0-9_-]{1,39}$/)
+            .optional()
+            .openapi({
+              description:
+                'Keeps only the packages whose GitHub repository belongs to this account or organisation (letter case ignored).',
+            }),
           tag: z
             .string()
             .max(40)
@@ -1442,7 +1457,7 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
       },
     }),
     (c) => {
-      const { q, tool, catalog, tag, featured, collection, sort, page, pageSize, lang } =
+      const { q, tool, catalog, author, tag, featured, collection, sort, page, pageSize, lang } =
         c.req.valid('query');
       const translations = translationsIn(lang);
       let order: Map<number, number> | undefined;
@@ -1482,6 +1497,7 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
       ).filter((r) => {
         if (!slugById.has(r.catalog_id)) return false;
         if (tool && !(JSON.parse(r.tools) as string[]).includes(tool)) return false;
+        if (author && repositoryOwner(r.source)?.toLowerCase() !== author.toLowerCase()) return false;
         if (featured === 'true' && r.featured !== 1) return false;
         if (order && !order.has(r.id)) return false;
         const tags = JSON.parse(r.tags) as string[];

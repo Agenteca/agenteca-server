@@ -2522,6 +2522,16 @@
           {
             "schema": {
               "type": "string",
+              "pattern": "^[A-Za-z0-9_-]{1,39}$",
+              "description": "Keeps only the packages whose GitHub repository belongs to this account or organisation (letter case ignored)."
+            },
+            "required": false,
+            "name": "author",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "string",
               "maxLength": 40,
               "description": "Keeps only the packages with this tag."
             },

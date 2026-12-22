@@ -12,6 +12,7 @@ This project follows [Semantic Versioning](https://semver.org/) and the
 
 ### Added
 
+- `author` on `GET /api/v1/packages`: the packages whose GitHub repository belongs to an account or an organisation, letter case ignored.
 - `GET /api/v1/packages/{id}/badge.svg`: a badge for the README of a package, « Agenteca | 16 tools · ★ 4.5 » (the tools it installs into, its rating when it has one), kept an hour by browsers and image proxies.
 - `GET /api/v1/packages/{id}/quality`, and `quality` on each item of `/api/v1/me/packages`: a checklist for the maintainer (scan without alerts, versions from tags, a description of 40 characters or more, a license, a README, every tool), each check `ok`, `partial` or `missing`. Not a ranking between packages.
 - Ten new tools in the API and the MCP server: Antigravity (`antigravity`), CodeBuddy (`codebuddy`), DeepSeek Harness (`deepseek`), Gemini CLI (`gemini`), Kimi Code (`kimi`), Mistral Vibe (`mistral`), Qoder (`qoder`), Qwen Code (`qwen`), TRAE (`trae`) and ZCode (`zcode`). Migration 6 extends the inferred tools of the packages already indexed to them (tools stated by a publisher are kept).
