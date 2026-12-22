@@ -212,6 +212,8 @@ export function createRemoteMcp(opts: RemoteMcpOptions): McpServer {
             `/api/v1/packages/${pkg.id}/versions/${encodeURIComponent(pkg.latestVersion)}`,
           )
         : undefined;
+      // Examples of requests it answers: what to suggest to the user.
+      const examples = (await getJson<{ examples?: string[] }>(`/api/v1/packages/${pkg.id}`))?.examples ?? [];
       const contents = Object.entries(version?.contents ?? {})
         .filter(([, items]) => items.length > 0)
         .map(
@@ -223,6 +225,7 @@ export function createRemoteMcp(opts: RemoteMcpOptions): McpServer {
         pkg.description ?? 'No description.',
         `Works with: ${pkg.tools.map((t) => TOOL_NAMES[t] ?? t).join(', ')} · License: ${pkg.license ?? 'not stated'}`,
         contents.length > 0 ? `Contents: ${contents.join(' · ')}` : '',
+        examples.length > 0 ? `What you can ask it: ${examples.map((e) => `"${e}"`).join(' · ')}` : '',
         version
           ? version.scanBlocked
             ? 'Security scan: BLOCKED — installation is refused by default.'
@@ -254,6 +257,7 @@ export function createRemoteMcp(opts: RemoteMcpOptions): McpServer {
           license: pkg.license,
           tools: pkg.tools,
           contents: version?.contents ?? {},
+          examples,
           scanBlocked: version?.scanBlocked ?? null,
           findings: version?.findings ?? [],
           files: version?.files.map((f) => f.path) ?? [],

@@ -216,6 +216,17 @@ export const MIGRATIONS: string[] = [
     WHERE declared_tools IS NULL
       AND tools = '["claude","codex","copilot","cursor","opencode","antigravity","codebuddy","deepseek","gemini","kimi","mistral","qoder","qwen","trae","zcode"]';
   `,
+  // 9: Examples of requests a package answers ("What you can ask it"), in the languages of the site.
+  `
+  CREATE TABLE package_examples (
+    package_id INTEGER NOT NULL REFERENCES packages(id) ON DELETE CASCADE,
+    locale TEXT NOT NULL,
+    position INTEGER NOT NULL,
+    text TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (package_id, locale, position)
+  );
+  `,
 ];
 
 /** Opens the database (file or `:memory:`) and applies the missing migrations. */

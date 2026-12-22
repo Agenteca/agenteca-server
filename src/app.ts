@@ -234,6 +234,10 @@ const PackageSchema = z
         'Installs reported by ahub: an anonymous total, counting one computer once a day per package and tool.',
     }),
     installCommand: z.string(),
+    examples: z.array(z.string()).optional().openapi({
+      description:
+        'Examples of requests the package answers, in the language asked for with `lang` (English otherwise). Only in the details of a package.',
+    }),
     webUrl: z.string().optional().openapi({ description: 'Page of the package on the web site.' }),
     createdAt: z.string(),
     updatedAt: z.string(),
@@ -1489,6 +1493,14 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
             ...(translated.get(t.package_id) ?? []),
             { text: t.text, hash: t.source_hash },
           ]);
+      // Examples of requests, in every language: the closest thing to how people ask.
+      const examples = new Map<number, string[]>();
+      if (terms.length > 0)
+        for (const e of db.prepare('SELECT package_id, text FROM package_examples').all() as Array<{
+          package_id: number;
+          text: string;
+        }>)
+          examples.set(e.package_id, [...(examples.get(e.package_id) ?? []), e.text]);
       const matches = new Map<number, ReturnType<typeof matchDoc>>();
       const rows = (
         db
@@ -1514,6 +1526,7 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
               ...(translated.get(r.id) ?? [])
                 .filter((x) => x.hash === textHash(r.custom_description ?? r.description ?? ''))
                 .map((x) => x.text),
+              ...(examples.get(r.id) ?? []),
               r.source,
             ].join(' '),
           },
@@ -1721,7 +1734,100 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
     }),
     (c) => {
       const { pkg, catalog } = readablePackage(c, c.req.valid('param').id);
-      return c.json(packageDto(pkg, catalog.slug, undefined, c.req.valid('query').lang), 200);
+      const lang = c.req.valid('query').lang;
+      return c.json(
+        { ...packageDto(pkg, catalog.slug, undefined, lang), examples: examplesOf(pkg.id, lang) },
+        200,
+      );
+    },
+  );
+
+  const EXAMPLE_LANGUAGES = ['en', ...TRANSLATED_LANGUAGES] as const;
+  /** Examples in a language, English when it has none. */
+  const examplesOf = (packageId: number, lang?: string): string[] => {
+    const rows = db
+      .prepare('SELECT locale, text FROM package_examples WHERE package_id = ? ORDER BY position')
+      .all(packageId) as Array<{ locale: string; text: string }>;
+    const inLang = rows.filter((r) => r.locale === (lang ?? 'en'));
+    return (inLang.length > 0 ? inLang : rows.filter((r) => r.locale === 'en')).map((r) => r.text);
+  };
+  const ExamplesSchema = z
+    .object(
+      Object.fromEntries(
+        EXAMPLE_LANGUAGES.map((l) => [l, z.array(z.string().trim().min(1).max(200)).max(5).optional()]),
+      ) as Record<(typeof EXAMPLE_LANGUAGES)[number], z.ZodOptional<z.ZodArray<z.ZodString>>>,
+    )
+    .openapi('PackageExamples', {
+      description:
+        'Up to five examples of requests per language (en, fr, es, zh, hi); an empty list removes a language.',
+    });
+
+  app.openapi(
+    createRoute({
+      method: 'get',
+      path: '/api/v1/packages/{id}/examples',
+      tags: ['Packages'],
+      summary: 'Examples of requests a package answers, in every language',
+      request: { params: IdParam },
+      responses: { 200: json(ExamplesSchema, 'Examples'), 404: errors[404] },
+    }),
+    (c) => {
+      const { pkg } = readablePackage(c, c.req.valid('param').id);
+      const out: Record<string, string[]> = {};
+      for (const r of db
+        .prepare('SELECT locale, text FROM package_examples WHERE package_id = ? ORDER BY locale, position')
+        .all(pkg.id) as Array<{ locale: string; text: string }>)
+        (out[r.locale] ??= []).push(r.text);
+      return c.json(out, 200);
+    },
+  );
+
+  app.openapi(
+    createRoute({
+      method: 'put',
+      path: '/api/v1/packages/{id}/examples',
+      tags: ['Packages'],
+      summary: 'Sets the examples of requests of a package (maintainer or editor)',
+      description:
+        'Replaces the examples of each language given; the languages left out keep theirs. They are shown on the page of the package and searched.',
+      security,
+      request: {
+        params: IdParam,
+        body: { required: true, content: { 'application/json': { schema: ExamplesSchema } } },
+      },
+      responses: {
+        200: json(ExamplesSchema, 'Examples saved'),
+        401: errors[401],
+        403: errors[403],
+        404: errors[404],
+      },
+    }),
+    (c) => {
+      const { pkg, catalog } = readablePackage(c, c.req.valid('param').id);
+      requireManage(c, pkg, catalog, 'package.examples');
+      const body = c.req.valid('json') as Partial<Record<string, string[]>>;
+      const now = new Date().toISOString();
+      const write = db.transaction(() => {
+        for (const [locale, list] of Object.entries(body)) {
+          if (!list) continue;
+          db.prepare('DELETE FROM package_examples WHERE package_id = ? AND locale = ?').run(pkg.id, locale);
+          list.forEach((text, i) =>
+            db
+              .prepare(
+                'INSERT INTO package_examples (package_id, locale, position, text, updated_at) VALUES (?, ?, ?, ?, ?)',
+              )
+              .run(pkg.id, locale, i, text, now),
+          );
+        }
+      });
+      write();
+      audit(c, 'package.examples', 'success', pkg.name, { languages: Object.keys(body) });
+      const out: Record<string, string[]> = {};
+      for (const r of db
+        .prepare('SELECT locale, text FROM package_examples WHERE package_id = ? ORDER BY locale, position')
+        .all(pkg.id) as Array<{ locale: string; text: string }>)
+        (out[r.locale] ??= []).push(r.text);
+      return c.json(out, 200);
     },
   );
 

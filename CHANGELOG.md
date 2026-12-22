@@ -12,6 +12,7 @@ This project follows [Semantic Versioning](https://semver.org/) and the
 
 ### Added
 
+- Examples of requests a package answers (« What you can ask it »), up to five per language (en, fr, es, zh, hi): `GET` and `PUT /api/v1/packages/{id}/examples` (maintainer or editor), `examples` in the details of a package in the language asked for (English otherwise), searched in every language, and listed by the MCP tool `package_info`. Migration 9 adds the table.
 - `author` on `GET /api/v1/packages`: the packages whose GitHub repository belongs to an account or an organisation, letter case ignored.
 - `GET /api/v1/packages/{id}/badge.svg`: a badge for the README of a package, « Agenteca | 16 tools · ★ 4.5 » (the tools it installs into, its rating when it has one), kept an hour by browsers and image proxies.
 - `GET /api/v1/packages/{id}/quality`, and `quality` on each item of `/api/v1/me/packages`: a checklist for the maintainer (scan without alerts, versions from tags, a description of 40 characters or more, a license, a README, every tool), each check `ok`, `partial` or `missing`. Not a ranking between packages.

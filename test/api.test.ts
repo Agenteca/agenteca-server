@@ -202,6 +202,44 @@ describe('catalogue', () => {
     expect((await h.call('GET', '/api/v1/packages/9999/badge.svg')).status).toBe(404);
   });
 
+  it('keeps examples of requests per language, shows them in the details and searches them', async () => {
+    const repo = await gitRepo({ 'SKILL.md': '---\nname: solo\ndescription: Un skill seul.\n---\nCorps\n' });
+    const h = await harness({ 'github.com/acme/solo': repo });
+    const created = await h.call('POST', '/api/v1/packages', {
+      token: h.tokens.editor,
+      body: { source: 'acme/solo' },
+    });
+    const id = created.body.package.id;
+    expect((await h.call('PUT', `/api/v1/packages/${id}/examples`, { body: { en: ['x'] } })).status).toBe(
+      401,
+    );
+    const saved = await h.call('PUT', `/api/v1/packages/${id}/examples`, {
+      token: h.tokens.editor,
+      body: { en: ['Plan my week of meetings.', 'Sort my inbox.'], fr: ['Organise ma semaine de réunions.'] },
+    });
+    expect(saved.status).toBe(200);
+    expect(saved.body).toEqual({
+      en: ['Plan my week of meetings.', 'Sort my inbox.'],
+      fr: ['Organise ma semaine de réunions.'],
+    });
+    expect((await h.call('GET', `/api/v1/packages/${id}?lang=fr`)).body.examples).toEqual([
+      'Organise ma semaine de réunions.',
+    ]);
+    // A language without examples falls back to English.
+    expect((await h.call('GET', `/api/v1/packages/${id}?lang=es`)).body.examples).toEqual([
+      'Plan my week of meetings.',
+      'Sort my inbox.',
+    ]);
+    // The examples are searched, in every language.
+    expect((await h.call('GET', '/api/v1/packages?q=réunions')).body.total).toBe(1);
+    expect((await h.call('GET', '/api/v1/packages?q=inbox')).body.total).toBe(1);
+    // An empty list removes a language; the others stay.
+    await h.call('PUT', `/api/v1/packages/${id}/examples`, { token: h.tokens.editor, body: { fr: [] } });
+    expect((await h.call('GET', `/api/v1/packages/${id}/examples`)).body).toEqual({
+      en: ['Plan my week of meetings.', 'Sort my inbox.'],
+    });
+  });
+
   it('indexes the default branch when no tagged version holds the folder (monorepo)', async () => {
     // The tags version the command line of the repository; the skill folder came later.
     const repo = await gitRepo({ 'package.json': '{"name":"cli","version":"1.0.0"}\n' }, 'v1.0.0');
