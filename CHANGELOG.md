@@ -7,6 +7,7 @@ This project follows [Semantic Versioning](https://semver.org/) and the
 
 ### Changed
 
+- Search by need: a request in plain words (« relire mon code », « préparer un tableau », « résumer un contrat », 审查代码) finds the packages that do it. Accents and punctuation are ignored, small words and generic verbs dropped, each word also stands for its synonyms in the five languages of the site, Chinese is split into the words it knows, and every current translation is searched. A package is found when at least half of the words match; the whole name, a word of the name, a tag and the texts count in that order, the word itself more than a synonym, then GitHub stars break ties. Before, every word had to appear as typed: « relire mon code » found nothing.
 - The tools a package is listed for leave out those for which installing it writes nothing (`deployableTargets` of `@agenteca/core`): an agent for a tool without agents, a package whose only hook runs one of its scripts. The automatic refresh corrects the packages already indexed.
 
 ### Added

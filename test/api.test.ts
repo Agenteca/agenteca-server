@@ -253,7 +253,8 @@ describe('catalogue', () => {
     expect(list.body.items.map((p: { description: string }) => p.description)).toEqual([
       'Revisión de código asistida',
     ]);
-    expect((await h.call('GET', '/api/v1/packages?q=revisión')).body.total).toBe(0);
+    // Every translation is searched: a request in Spanish finds the package whatever the page's language.
+    expect((await h.call('GET', '/api/v1/packages?q=asistida')).body.total).toBe(1);
 
     // A new description makes the translation stale: it is no longer served.
     await h.call('PATCH', `/api/v1/packages/${id}`, {

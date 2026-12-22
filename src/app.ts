@@ -4,6 +4,7 @@ import { handleMcpRequest } from './mcp.js';
 import { OPENCODE_HUB_SKILL } from './opencode-skill.js';
 import { badgeSvg, packageBadge } from './badge.js';
 import { qualityOf } from './quality.js';
+import { isFound, matchDoc, queryTerms } from './search.js';
 import { createRoute, OpenAPIHono, z } from '@hono/zod-openapi';
 import type { Context } from 'hono';
 import {
@@ -1393,11 +1394,10 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
       summary: 'Lists and searches the packages',
       request: {
         query: z.object({
-          q: z
-            .string()
-            .max(200)
-            .optional()
-            .openapi({ description: 'Words looked for in the name, the description and the tags.' }),
+          q: z.string().max(200).optional().openapi({
+            description:
+              'Words or a need in plain words ("relire mon code"), in any language of the site: small words are dropped, each word also stands for its synonyms, and a package is found when at least half of the words match its name, tags, descriptions or examples.',
+          }),
           tool: ToolSchema.optional().openapi({
             description: 'Keeps only the packages compatible with this tool.',
           }),
@@ -1463,7 +1463,18 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
         (r) => allowed(c, 'package.read', r) && (!catalog || r.slug === catalog),
       );
       const slugById = new Map(catalogs.map((r) => [r.id, r.slug]));
-      const terms = (q ?? '').toLowerCase().split(/\s+/).filter(Boolean);
+      const terms = queryTerms(q ?? '');
+      // Every translation of the descriptions: a request in one language finds a package described in another.
+      const translated = new Map<number, Array<{ text: string; hash: string }>>();
+      if (terms.length > 0)
+        for (const t of db
+          .prepare('SELECT package_id, text, source_hash FROM package_descriptions')
+          .all() as Array<{ package_id: number; text: string; source_hash: string }>)
+          translated.set(t.package_id, [
+            ...(translated.get(t.package_id) ?? []),
+            { text: t.text, hash: t.source_hash },
+          ]);
+      const matches = new Map<number, ReturnType<typeof matchDoc>>();
       const rows = (
         db
           .prepare("SELECT * FROM packages WHERE status = 'published' ORDER BY name, id")
@@ -1475,25 +1486,28 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
         if (order && !order.has(r.id)) return false;
         const tags = JSON.parse(r.tags) as string[];
         if (tag && !tags.some((t) => t.toLowerCase() === tag.toLowerCase())) return false;
+        if (terms.length === 0) return true;
         // The source names the publisher (anthropics/skills/…): searching for it finds its packages.
-        // A search in the language of the visitor also finds the words of the translation.
-        const hay =
-          `${r.name} ${r.custom_description ?? r.description ?? ''} ${translations.get(r.id)?.text ?? ''} ${tags.join(' ')} ${r.source}`.toLowerCase();
-        return terms.every((t) => hay.includes(t));
+        const m = matchDoc(
+          {
+            name: r.name,
+            tags,
+            // A stale translation (of an earlier description) is no longer searched, as it is no longer served.
+            text: [
+              r.custom_description ?? r.description ?? '',
+              ...(translated.get(r.id) ?? [])
+                .filter((x) => x.hash === textHash(r.custom_description ?? r.description ?? ''))
+                .map((x) => x.text),
+              r.source,
+            ].join(' '),
+          },
+          terms,
+        );
+        matches.set(r.id, m);
+        return isFound(m, terms);
       });
-      // Relevance: a word in the name counts most, then in the tags, then in the description.
-      const score = (r: PackageRow): number => {
-        const name = r.name.toLowerCase();
-        const tags = (JSON.parse(r.tags) as string[]).map((t) => t.toLowerCase());
-        let n = r.featured * 2;
-        for (const t of terms) {
-          if (name === t) n += 100;
-          else if (name.includes(t)) n += 20;
-          if (tags.includes(t)) n += 8;
-          n += 1;
-        }
-        return n;
-      };
+      // Relevance: how many words of the request match, and where (name, then tags, then texts).
+      const score = (r: PackageRow): number => r.featured * 2 + (matches.get(r.id)?.score ?? 0);
       const ratings = ratingsByPackage(db);
       const installs = installsByPackage(db);
       const starsOf = (r: PackageRow): number => r.github_stars ?? -1;
@@ -1521,7 +1535,7 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
       } else if (sort === 'relevance' && terms.length === 0 && order)
         rows.sort((a, b) => order.get(a.id)! - order.get(b.id)! || byName(a, b));
       else if (sort === 'relevance' && (terms.length > 0 || rows.some((r) => r.featured === 1)))
-        rows.sort((a, b) => score(b) - score(a) || byName(a, b));
+        rows.sort((a, b) => score(b) - score(a) || starsOf(b) - starsOf(a) || byName(a, b));
       const items = rows
         .slice((page - 1) * pageSize, page * pageSize)
         .map((r) => packageDto(r, slugById.get(r.catalog_id)!, { ratings, installs, translations }, lang));

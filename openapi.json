@@ -2490,7 +2490,7 @@
             "schema": {
               "type": "string",
               "maxLength": 200,
-              "description": "Words looked for in the name, the description and the tags."
+              "description": "Words or a need in plain words (\"relire mon code\"), in any language of the site: small words are dropped, each word also stands for its synonyms, and a package is found when at least half of the words match its name, tags, descriptions or examples."
             },
             "required": false,
             "name": "q",
