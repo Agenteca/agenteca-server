@@ -214,12 +214,24 @@ export interface Match {
   score: number;
 }
 
-/** How well a form is found in a text put between spaces: as a word of its own (1), as the beginning of one (0.7). */
-function found(text: string, form: string, begins: boolean): number {
+/** A normalized text put between spaces, with its words: most forms are looked for without reading it. */
+interface ReadyText {
+  text: string;
+  words: Set<string>;
+}
+
+/** How well a form is found in a text: as a word of its own (1), as the beginning of one (0.7). */
+function found({ text, words }: ReadyText, form: string, begins: boolean): number {
   if (CJK.test(form)) return text.includes(form) ? 1 : 0;
-  if (text.includes(` ${form} `)) return 1;
+  const space = form.indexOf(' ');
   // Plurals of short words; the beginning of longer ones.
-  if (form.length >= 3 && (text.includes(` ${form}s `) || text.includes(` ${form}es `))) return 0.9;
+  if (space < 0) {
+    if (words.has(form)) return 1;
+    if (form.length >= 3 && (words.has(`${form}s`) || words.has(`${form}es`))) return 0.9;
+  } else if (words.has(form.slice(0, space))) {
+    if (text.includes(` ${form} `)) return 1;
+    if (text.includes(` ${form}s `) || text.includes(` ${form}es `)) return 0.9;
+  }
   return begins && form.length >= 5 && text.includes(` ${form}`) ? 0.7 : 0;
 }
 
@@ -229,32 +241,48 @@ type Place = keyof typeof PLACES;
 /** Added for each word of the request found: matching more of the need wins over matching one word well. */
 const PER_WORD = 60;
 
+/** A package ready to be searched: its texts normalized, once for all the requests. */
+export interface ReadyDoc {
+  places: Record<Place, ReadyText>;
+  name: string;
+  nameLength: number;
+}
+
+export function readyDoc(doc: SearchDoc): ReadyDoc {
+  const pad = (list: string[]): ReadyText => {
+    const text = ` ${list.map(normalize).join('  ')} `;
+    return { text, words: new Set(text.split(' ').filter(Boolean)) };
+  };
+  return {
+    places: {
+      name: pad([doc.name]),
+      titles: pad(doc.titles ?? []),
+      tags: pad(doc.tags),
+      parts: pad(doc.parts ?? []),
+      text: pad([doc.text]),
+      examples: pad(doc.examples ?? []),
+    },
+    name: normalize(doc.name),
+    nameLength: Math.max(1, words(doc.name).length),
+  };
+}
+
 /**
  * Where the words of the request appear in a package. The word itself counts more than a synonym,
  * the best place counts in full and the others a little.
  */
-export function matchDoc(doc: SearchDoc, query: Query): Match {
-  const pad = (list: string[]): string => ` ${list.map(normalize).join('  ')} `;
-  const places: Record<Place, string> = {
-    name: pad([doc.name]),
-    titles: pad(doc.titles ?? []),
-    tags: pad(doc.tags),
-    parts: pad(doc.parts ?? []),
-    text: pad([doc.text]),
-    examples: pad(doc.examples ?? []),
-  };
-  const nameLength = Math.max(1, words(doc.name).length);
+export function matchDoc({ places, name, nameLength }: ReadyDoc, query: Query): Match {
   let matched = 0;
-  let score = normalize(doc.name) === query.whole ? 1000 : 0;
+  let score = name === query.whole ? 1000 : 0;
   for (const { word, synonyms, stem } of query.terms) {
     const worth = (Object.keys(PLACES) as Place[]).map((place) => {
-      const text = places[place];
-      let w = found(text, word, true);
+      const { text } = places[place];
+      let w = found(places[place], word, true);
       // A part of a name as typed: "script" in typescript-mcp-expert.
       if (w === 0 && place === 'name' && word.length >= 3)
         w = text.includes(` ${word}`) ? 0.6 : word.length >= 5 && text.includes(word) ? 0.3 : 0;
       if (w < 0.6 && stem && text.includes(` ${stem}`)) w = 0.6;
-      if (w < 0.6) for (const s of synonyms) w = Math.max(w, found(text, s, false) * 0.6);
+      if (w < 0.6) for (const s of synonyms) w = Math.max(w, found(places[place], s, false) * 0.6);
       // A name about this only: "code-review" before "sql-code-review".
       if (place === 'name') w *= 0.9 + 0.1 / nameLength;
       return w * PLACES[place];

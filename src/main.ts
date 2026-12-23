@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { serve } from '@hono/node-server';
 import { getConnInfo } from '@hono/node-server/conninfo';
+import type { Context } from 'hono';
 import { mkdirSync } from 'node:fs';
 import path from 'node:path';
 import { createApp } from './app.js';
@@ -9,6 +10,7 @@ import { openDb } from './db.js';
 import { loadExtensions } from './extensions.js';
 import { GitHubStars } from './github.js';
 import { startRefreshLoop } from './refresh.js';
+import { perMinute } from './throttle.js';
 
 /**
  * Configuration through environment variables:
@@ -18,6 +20,7 @@ import { startRefreshLoop } from './refresh.js';
  *   AGENTECA_GITHUB_TOKEN (optional token of the server, no scope: reads the stars of the repositories),
  *   AGENTECA_REFRESH_HOURS (6; 0 turns the automatic refresh off),
  *   AGENTECA_TRUST_PROXY (1 behind one reverse proxy: the caller address is the last X-Forwarded-For entry),
+ *   AGENTECA_RATE_PER_MINUTE (1200; behind the proxy, requests one address can send per minute; 0: no limit),
  *   AGENTECA_OPENAI_APPS_CHALLENGE (domain-verification token of the OpenAI plugin directory).
  */
 async function main(): Promise<void> {
@@ -53,16 +56,20 @@ async function main(): Promise<void> {
     ...(clientId && clientSecret ? { clientId, clientSecret } : {}),
   });
   const trustProxy = process.env.AGENTECA_TRUST_PROXY === '1';
+  // The last address is the one the proxy saw; earlier ones are sent by the client and can be forged.
+  const forwarded = (c: Context): string | undefined =>
+    trustProxy ? c.req.header('x-forwarded-for')?.split(',').pop()?.trim() || undefined : undefined;
   const app = createApp({
     db,
     extensions,
     indexer,
     stars,
+    visitorAddress: forwarded,
+    limits: { requestsPerMinute: perMinute(process.env.AGENTECA_RATE_PER_MINUTE) },
     // Used in memory only, so that one computer counts once a day in the install counts.
     callerAddress: (c) => {
-      // The last address is the one the proxy saw; earlier ones are sent by the client and can be forged.
-      const forwarded = trustProxy ? c.req.header('x-forwarded-for')?.split(',').pop()?.trim() : undefined;
-      if (forwarded) return forwarded;
+      const address = forwarded(c);
+      if (address) return address;
       try {
         return getConnInfo(c).remote.address;
       } catch {

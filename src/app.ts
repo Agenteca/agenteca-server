@@ -4,7 +4,9 @@ import { handleMcpRequest } from './mcp.js';
 import { OPENCODE_HUB_SKILL } from './opencode-skill.js';
 import { badgeSvg, packageBadge } from './badge.js';
 import { qualityOf } from './quality.js';
-import { isPartial, keeper, type Match, matchDoc, parseQuery } from './search.js';
+import { Memory } from './memory.js';
+import { isPartial, keeper, type Match, matchDoc, parseQuery, type ReadyDoc, readyDoc } from './search.js';
+import { Throttle } from './throttle.js';
 import { createRoute, OpenAPIHono, z } from '@hono/zod-openapi';
 import type { Context } from 'hono';
 import {
@@ -91,6 +93,11 @@ export interface AppOptions {
    * one computer once a day; it is never written. Absent: every caller shares one address.
    */
   callerAddress?: (c: Context) => string | undefined;
+  /**
+   * Network address of a request that came through the public proxy; undefined for the others (the web
+   * site next to the server, the health check), which are never slowed down. Kept in memory only.
+   */
+  visitorAddress?: (c: Context) => string | undefined;
   limits?: {
     /** Packages a maintainer (not an editor) can add per day. */
     submissionsPerDay?: number;
@@ -101,6 +108,8 @@ export interface AppOptions {
     reviewsPerDay?: number;
     /** Installs one computer can report per day (each package and tool counts once a day). */
     installsPerCallerPerDay?: number;
+    /** Requests one address can send per minute, a quarter of them at once; 0: no limit. */
+    requestsPerMinute?: number;
   };
 }
 
@@ -497,6 +506,8 @@ const repositoryOwner = (source: string): string | undefined => {
   return parts[0] && parts[1] ? parts[0] : undefined;
 };
 type Contents = z.infer<typeof ContentsSchema>;
+/** The order of `localeCompare`, much faster on a long list. */
+const alphabetical = new Intl.Collator().compare;
 
 /** Builds the HTTP application. All access logic goes through `extensions.accessPolicy`. */
 export function createApp(options: AppOptions): OpenAPIHono<Env> {
@@ -530,6 +541,9 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
   });
   app.notFound((c) => c.json({ error: { code: 'NOT_FOUND', message: 'unknown route' } }, 404));
 
+  const throttle = new Throttle(options.limits?.requestsPerMinute ?? 0);
+  // Claude, ChatGPT and the like call the MCP server for all their users from a few addresses.
+  const assistants = new Throttle(10 * (options.limits?.requestsPerMinute ?? 0));
   // Authentication: premium providers first, then the local bearer token.
   app.use('*', async (c, next) => {
     let user: User | null | undefined;
@@ -545,7 +559,18 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
       if (token) c.set('tokenHash', hashToken(token));
     }
     c.set('user', user);
+    // Editors run scripts over the whole catalog.
+    const address = user && user.role !== 'reader' ? undefined : options.visitorAddress?.(c);
+    const wait = address ? (c.req.path === '/mcp' ? assistants : throttle).wait(address) : 0;
+    if (wait > 0) {
+      c.header('retry-after', String(wait));
+      return c.json(
+        { error: { code: 'TOO_MANY_REQUESTS', message: `too many requests: try again in ${wait} s` } },
+        429,
+      );
+    }
     await next();
+    return undefined;
   });
 
   // --- Helpers -------------------------------------------------------------
@@ -558,6 +583,7 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
   const reportLimiter = new RateLimiter(limits.reportsPerDay ?? 10, 24 * 60 * 60 * 1000);
   const installGuard = new InstallGuard(limits.installsPerCallerPerDay ?? 100);
   const webUrl = options.webUrl?.replace(/\/+$/, '');
+  const memory = new Memory(db);
 
   const audit = (
     c: Context<Env>,
@@ -664,26 +690,35 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
       mcpServers: s.mcpServers?.length ?? 0,
     };
   };
+  /** What the cards say of the latest version, without reading its whole content again each time. */
+  const latestOf = (pkg: PackageRow): Pick<PackageDto, 'scan' | 'contents'> =>
+    memory.get(`latest ${pkg.id} ${pkg.latest_version}`, () => {
+      const v = latestVersionRow(pkg);
+      return { scan: scanOf(v), contents: countsOf(v) };
+    });
   /** Clear names, by package: in the language asked for, English otherwise. */
-  const titlesIn = (lang: Lang, packageId?: number): Map<number, string> => {
-    const rows = db
-      .prepare(
-        `SELECT package_id, locale, text FROM package_titles
-         WHERE locale IN ('en', @lang) ${packageId === undefined ? '' : 'AND package_id = @id'}
-         ORDER BY locale = 'en' DESC`,
-      )
-      .all({ lang: lang ?? 'en', id: packageId }) as Array<{ package_id: number; text: string }>;
-    return new Map(rows.map((r) => [r.package_id, r.text]));
-  };
+  const titlesIn = (lang: Lang): Map<number, string> =>
+    memory.get(`titles ${lang ?? 'en'}`, () => {
+      const rows = db
+        .prepare(
+          `SELECT package_id, text FROM package_titles WHERE locale IN ('en', ?) ORDER BY locale = 'en' DESC`,
+        )
+        .all(lang ?? 'en') as Array<{ package_id: number; text: string }>;
+      return new Map(rows.map((r) => [r.package_id, r.text]));
+    });
   type Translation = { text: string; source_hash: string };
   /** Translations of the descriptions in a language, by package. */
   const translationsIn = (lang: Lang): Map<number, Translation> => {
     if (!lang || lang === 'en') return new Map();
-    const rows = db
-      .prepare('SELECT package_id, text, source_hash FROM package_descriptions WHERE locale = ?')
-      .all(lang) as Array<Translation & { package_id: number }>;
-    return new Map(rows.map((r) => [r.package_id, r]));
+    return memory.get(`translations ${lang}`, () => {
+      const rows = db
+        .prepare('SELECT package_id, text, source_hash FROM package_descriptions WHERE locale = ?')
+        .all(lang) as Array<Translation & { package_id: number }>;
+      return new Map(rows.map((r) => [r.package_id, r]));
+    });
   };
+  const allRatings = (): Map<number, RatingSummary> => memory.get('ratings', () => ratingsByPackage(db));
+  const allInstalls = (): Map<number, number> => memory.get('installs', () => installsByPackage(db));
   /** The description in `lang` when a translation of the current text exists, else as published. */
   const describe = (
     pkg: PackageRow,
@@ -703,7 +738,7 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
     return { description: original, descriptionLanguage: null, originalDescription: null };
   };
   /**
-   * `stats`: ratings, installs, translations and titles of every package, when a listing already read them.
+   * `stats`: ratings, installs and translations of every package, when a listing already read them.
    * `lang`: language of the description, when the catalog has a translation.
    */
   const packageDto = (
@@ -713,17 +748,16 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
       ratings: Map<number, RatingSummary>;
       installs: Map<number, number>;
       translations?: Map<number, Translation>;
-      titles?: Map<number, string>;
     },
     lang?: Lang,
   ): PackageDto => {
     const source = pkg.latest_ref ? `${pkg.source}#${pkg.latest_ref}` : pkg.source;
-    const latest = latestVersionRow(pkg);
+    const { scan, contents } = latestOf(pkg);
     return {
       id: pkg.id,
       catalog: catalogSlug,
       name: pkg.name,
-      title: (stats?.titles ?? titlesIn(lang, pkg.id)).get(pkg.id) ?? null,
+      title: titlesIn(lang).get(pkg.id) ?? null,
       source,
       repository: pkg.source,
       ...describe(pkg, lang, stats?.translations),
@@ -734,8 +768,8 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
       latestVersion: pkg.latest_version,
       status: pkg.status,
       statusReason: pkg.status_reason,
-      scan: scanOf(latest),
-      contents: countsOf(latest),
+      scan,
+      contents,
       owner: ownerDto(pkg.owner_user_id),
       featured: pkg.featured === 1,
       stars: pkg.github_stars,
@@ -747,6 +781,86 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
       updatedAt: pkg.updated_at,
     };
   };
+  /** The published packages by name, with what the filters of the list look at. */
+  const publishedPackages = (): Array<{
+    row: PackageRow;
+    tools: Set<string>;
+    /** In lower case, like the owner of the repository. */
+    tags: Set<string>;
+    owner: string | undefined;
+  }> =>
+    memory.get('packages', () =>
+      (
+        db
+          .prepare("SELECT * FROM packages WHERE status = 'published' ORDER BY name, id")
+          .all() as PackageRow[]
+      ).map((row) => ({
+        row,
+        tools: new Set(JSON.parse(row.tools) as string[]),
+        tags: new Set((JSON.parse(row.tags) as string[]).map((t) => t.toLowerCase())),
+        owner: repositoryOwner(row.source)?.toLowerCase(),
+      })),
+    );
+  /** Kept from one reading of the catalog to the next: an install changes no text. */
+  let readyDocs = new Map<number, { from: string; ready: ReadyDoc }>();
+  /** What a request is searched in, by published package. */
+  const searchDocs = (): Map<number, { ready: ReadyDoc }> =>
+    memory.get('search', () => {
+      const texts = <T extends { package_id: number }>(rows: unknown[]): Map<number, T[]> => {
+        const all = new Map<number, T[]>();
+        for (const r of rows as T[]) {
+          const list = all.get(r.package_id);
+          if (list) list.push(r);
+          else all.set(r.package_id, [r]);
+        }
+        return all;
+      };
+      type Text = { package_id: number; text: string };
+      // Every translation of the descriptions: a request in one language finds a package described in another.
+      const translated = texts<Text & { source_hash: string }>(
+        db.prepare('SELECT package_id, text, source_hash FROM package_descriptions').all(),
+      );
+      // Examples of requests, in every language: the closest thing to how people ask.
+      const examples = texts<Text>(db.prepare('SELECT package_id, text FROM package_examples').all());
+      // Clear names in every language, and the names of the skills, agents and commands inside.
+      const titles = texts<Text>(db.prepare('SELECT package_id, text FROM package_titles').all());
+      const inside = new Map<number, string[]>();
+      for (const v of db
+        .prepare(
+          `SELECT v.package_id, v.summary FROM package_versions v JOIN packages p ON p.id = v.package_id
+           WHERE v.version = p.latest_version AND p.status = 'published' ORDER BY v.id`,
+        )
+        .all() as Array<{ package_id: number; summary: string }>) {
+        const s = JSON.parse(v.summary) as Partial<Contents>;
+        inside.set(v.package_id, [
+          ...new Set([...(s.skills ?? []).map((x) => x.name), ...(s.agents ?? []), ...(s.commands ?? [])]),
+        ]);
+      }
+      const docs = new Map<number, { from: string; ready: ReadyDoc }>();
+      for (const { row: r } of publishedPackages()) {
+        const description = r.custom_description ?? r.description ?? '';
+        const hash = textHash(description);
+        const doc = {
+          name: r.name,
+          titles: (titles.get(r.id) ?? []).map((x) => x.text),
+          tags: JSON.parse(r.tags) as string[],
+          parts: inside.get(r.id) ?? [],
+          // A stale translation (of an earlier description) is no longer searched, as it is no longer
+          // served. The source names the publisher (anthropics/skills/…): searching for it finds its packages.
+          text: [
+            description,
+            ...(translated.get(r.id) ?? []).filter((x) => x.source_hash === hash).map((x) => x.text),
+            r.source,
+          ].join(' '),
+          examples: (examples.get(r.id) ?? []).map((x) => x.text),
+        };
+        const from = JSON.stringify(doc);
+        const before = readyDocs.get(r.id);
+        docs.set(r.id, before?.from === from ? before : { from, ready: readyDoc(doc) });
+      }
+      readyDocs = docs;
+      return docs;
+    });
   const packageById = (id: number): PackageRow =>
     db.prepare('SELECT * FROM packages WHERE id = ?').get(id) as PackageRow;
   /** GitHub errors as HTTP answers. */
@@ -1505,82 +1619,22 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
       const slugById = new Map(catalogs.map((r) => [r.id, r.slug]));
       const query = parseQuery(q ?? '');
       const { terms } = query;
-      // Every translation of the descriptions: a request in one language finds a package described in another.
-      const translated = new Map<number, Array<{ text: string; hash: string }>>();
-      if (terms.length > 0)
-        for (const t of db
-          .prepare('SELECT package_id, text, source_hash FROM package_descriptions')
-          .all() as Array<{ package_id: number; text: string; source_hash: string }>)
-          translated.set(t.package_id, [
-            ...(translated.get(t.package_id) ?? []),
-            { text: t.text, hash: t.source_hash },
-          ]);
-      // Examples of requests, in every language: the closest thing to how people ask.
-      const examples = new Map<number, string[]>();
-      if (terms.length > 0)
-        for (const e of db.prepare('SELECT package_id, text FROM package_examples').all() as Array<{
-          package_id: number;
-          text: string;
-        }>)
-          examples.set(e.package_id, [...(examples.get(e.package_id) ?? []), e.text]);
-      // Clear names in every language, and the names of the skills, agents and commands inside.
-      const titled = new Map<number, string[]>();
-      const inside = new Map<number, string[]>();
-      if (terms.length > 0) {
-        for (const t of db.prepare('SELECT package_id, text FROM package_titles').all() as Array<{
-          package_id: number;
-          text: string;
-        }>)
-          titled.set(t.package_id, [...(titled.get(t.package_id) ?? []), t.text]);
-        for (const v of db
-          .prepare(
-            `SELECT v.package_id, v.summary FROM package_versions v JOIN packages p ON p.id = v.package_id
-             WHERE v.version = p.latest_version AND p.status = 'published' ORDER BY v.id`,
-          )
-          .all() as Array<{ package_id: number; summary: string }>) {
-          const s = JSON.parse(v.summary) as Partial<Contents>;
-          inside.set(v.package_id, [
-            ...new Set([...(s.skills ?? []).map((x) => x.name), ...(s.agents ?? []), ...(s.commands ?? [])]),
-          ]);
-        }
-      }
       const matches = new Map<number, Match>();
-      let rows = (
-        db
-          .prepare("SELECT * FROM packages WHERE status = 'published' ORDER BY name, id")
-          .all() as PackageRow[]
-      ).filter((r) => {
+      const docs = terms.length > 0 ? searchDocs() : undefined;
+      const wanted = publishedPackages().filter(({ row: r, tools, tags, owner }) => {
         if (!slugById.has(r.catalog_id)) return false;
-        if (tool && !(JSON.parse(r.tools) as string[]).includes(tool)) return false;
-        if (author && repositoryOwner(r.source)?.toLowerCase() !== author.toLowerCase()) return false;
+        if (tool && !tools.has(tool)) return false;
+        if (author && owner !== author.toLowerCase()) return false;
         if (featured === 'true' && r.featured !== 1) return false;
         if (order && !order.has(r.id)) return false;
-        const tags = JSON.parse(r.tags) as string[];
-        if (tag && !tags.some((t) => t.toLowerCase() === tag.toLowerCase())) return false;
-        if (terms.length === 0) return true;
-        // The source names the publisher (anthropics/skills/…): searching for it finds its packages.
-        const m = matchDoc(
-          {
-            name: r.name,
-            titles: titled.get(r.id) ?? [],
-            tags,
-            parts: inside.get(r.id) ?? [],
-            // A stale translation (of an earlier description) is no longer searched, as it is no longer served.
-            text: [
-              r.custom_description ?? r.description ?? '',
-              ...(translated.get(r.id) ?? [])
-                .filter((x) => x.hash === textHash(r.custom_description ?? r.description ?? ''))
-                .map((x) => x.text),
-              r.source,
-            ].join(' '),
-            examples: examples.get(r.id) ?? [],
-          },
-          query,
-        );
+        if (tag && !tags.has(tag.toLowerCase())) return false;
+        if (!docs) return true;
+        const m = matchDoc(docs.get(r.id)!.ready, query);
         if (m.matched === 0) return false;
         matches.set(r.id, m);
         return true;
       });
+      let rows = wanted.map((p) => p.row);
       const found = [...matches.values()];
       if (terms.length > 0) {
         const keep = keeper(found, query);
@@ -1588,11 +1642,11 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
       }
       // Relevance: how many words of the request match, and where; a featured package wins a close match.
       const score = (r: PackageRow): number => r.featured * 25 + (matches.get(r.id)?.score ?? 0);
-      const ratings = ratingsByPackage(db);
-      const installs = installsByPackage(db);
+      const ratings = allRatings();
+      const installs = allInstalls();
       const starsOf = (r: PackageRow): number => r.github_stars ?? -1;
-      const byName = (a: PackageRow, b: PackageRow): number => a.name.localeCompare(b.name);
-      if (sort === 'updated') rows.sort((a, b) => b.updated_at.localeCompare(a.updated_at));
+      const byName = (a: PackageRow, b: PackageRow): number => alphabetical(a.name, b.name);
+      if (sort === 'updated') rows.sort((a, b) => alphabetical(b.updated_at, a.updated_at));
       else if (sort === 'stars') rows.sort((a, b) => starsOf(b) - starsOf(a) || byName(a, b));
       else if (sort === 'installs')
         rows.sort(
@@ -1607,7 +1661,8 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
             byName(a, b),
         );
       else if (sort === 'trending') {
-        const trend = trendScores(db);
+        const today = new Date().toISOString().slice(0, 10);
+        const trend = memory.get(`trend ${today}`, () => trendScores(db));
         rows.sort(
           (a, b) =>
             (trend.get(b.id) ?? 0) - (trend.get(a.id) ?? 0) || starsOf(b) - starsOf(a) || byName(a, b),
@@ -1618,14 +1673,7 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
         rows.sort((a, b) => score(b) - score(a) || starsOf(b) - starsOf(a) || byName(a, b));
       const items = rows
         .slice((page - 1) * pageSize, page * pageSize)
-        .map((r) =>
-          packageDto(
-            r,
-            slugById.get(r.catalog_id)!,
-            { ratings, installs, translations, titles: titlesIn(lang) },
-            lang,
-          ),
-        );
+        .map((r) => packageDto(r, slugById.get(r.catalog_id)!, { ratings, installs, translations }, lang));
       return c.json(
         {
           items,
@@ -2741,10 +2789,9 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
         .prepare('SELECT * FROM packages WHERE owner_user_id = ? ORDER BY updated_at DESC, id DESC')
         .all(currentUser(c).id) as PackageRow[];
       const stats = {
-        ratings: ratingsByPackage(db),
-        installs: installsByPackage(db),
+        ratings: allRatings(),
+        installs: allInstalls(),
         translations: translationsIn(lang),
-        titles: titlesIn(lang),
       };
       return c.json(
         {

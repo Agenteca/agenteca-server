@@ -44,6 +44,8 @@ services:
       AGENTECA_WEB_URL: https://${AGENTECA_DOMAIN}
       # Caddy is the only proxy in front: the caller address is the last X-Forwarded-For entry.
       AGENTECA_TRUST_PROXY: '1'
+      # Requests one address can send per minute (0: no limit).
+      AGENTECA_RATE_PER_MINUTE: ${AGENTECA_RATE_PER_MINUTE:-1200}
       AGENTECA_ADMIN_EMAIL: ${AGENTECA_ADMIN_EMAIL:?set AGENTECA_ADMIN_EMAIL in .env}
       # First start only. Leave empty to get a random password printed once in the logs:
       #   docker compose logs server
@@ -66,6 +68,8 @@ services:
     environment:
       AGENTECA_API_URL: http://server:8080
       AGENTECA_SITE_URL: https://${AGENTECA_DOMAIN}
+      AGENTECA_TRUST_PROXY: '1'
+      AGENTECA_RATE_PER_MINUTE: ${AGENTECA_RATE_PER_MINUTE:-1200}
       # Google Search Console, "HTML tag" method: the content of the meta tag it gives.
       AGENTECA_GOOGLE_SITE_VERIFICATION: ${AGENTECA_GOOGLE_SITE_VERIFICATION:-}
     depends_on:

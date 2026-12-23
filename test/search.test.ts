@@ -1,5 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import { isPartial, keeper, matchDoc, normalize, parseQuery, type SearchDoc } from '../src/search.js';
+import {
+  isPartial,
+  keeper,
+  matchDoc,
+  normalize,
+  parseQuery,
+  readyDoc,
+  type SearchDoc,
+} from '../src/search.js';
 
 const docs: SearchDoc[] = [
   { name: 'code-review', tags: ['code-review'], text: 'Automated code review for pull requests.' },
@@ -26,7 +34,9 @@ const docs: SearchDoc[] = [
 ];
 const run = (q: string) => {
   const query = parseQuery(q);
-  const all = docs.map((d) => ({ name: d.name, m: matchDoc(d, query) })).filter((x) => x.m.matched > 0);
+  const all = docs
+    .map((d) => ({ name: d.name, m: matchDoc(readyDoc(d), query) }))
+    .filter((x) => x.m.matched > 0);
   const matches = all.map((x) => x.m);
   const keep = keeper(matches, query);
   return {

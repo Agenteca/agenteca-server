@@ -38,20 +38,21 @@ AGENTECA_ADMIN_EMAIL=me@example.org npm start
 
 On first start, the server creates an administrator account. Without `AGENTECA_ADMIN_PASSWORD`, it generates a password and prints it **only once** in its logs.
 
-| Variable | Default | Purpose |
-|---|---|---|
-| `PORT`, `HOST` | `8080`, `0.0.0.0` | Listening address |
-| `AGENTECA_DATA_DIR` | `./data` | SQLite database and git cache |
-| `AGENTECA_PUBLIC_URL` | `http://localhost:8080` | Public address, used in the OpenAPI document |
-| `AGENTECA_ADMIN_EMAIL`, `AGENTECA_ADMIN_PASSWORD` | `admin@localhost`, generated | First administrator |
-| `AGENTECA_EE_MODULE` | `@agenteca/ee` | Premium module to load if it is installed |
-| `AGENTECA_WEB_URL` | none | Address of the web site; package objects then carry a `webUrl` link |
-| `AGENTECA_GITHUB_CLIENT_ID`, `AGENTECA_GITHUB_CLIENT_SECRET` | none | GitHub OAuth App for sign-in with GitHub (both or neither) |
-| `AGENTECA_ADMIN_GITHUB` | none | Comma-separated GitHub logins that get the administrator role |
-| `AGENTECA_REFRESH_HOURS` | `6` | How often every package is read again for new tags and GitHub stars; `0` turns it off |
-| `AGENTECA_GITHUB_TOKEN` | none | Token of the server, without any scope, used to read the stars of public repositories (5,000 requests per hour). Without it, the OAuth App credentials are used, or no credentials at all (60 requests per hour) |
-| `AGENTECA_OPENAI_APPS_CHALLENGE` | none | Domain-verification token of the OpenAI plugin directory, served as plain text at `/.well-known/openai-apps-challenge` |
-| `AGENTECA_TRUST_PROXY` | none | `1` behind one reverse proxy: the caller address (used in memory for the install counts) is the last `X-Forwarded-For` entry |
+| Variable                                                     | Default                      | Purpose                                                                                                                                                                                                          |
+| ------------------------------------------------------------ | ---------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `PORT`, `HOST`                                               | `8080`, `0.0.0.0`            | Listening address                                                                                                                                                                                                |
+| `AGENTECA_DATA_DIR`                                          | `./data`                     | SQLite database and git cache                                                                                                                                                                                    |
+| `AGENTECA_PUBLIC_URL`                                        | `http://localhost:8080`      | Public address, used in the OpenAPI document                                                                                                                                                                     |
+| `AGENTECA_ADMIN_EMAIL`, `AGENTECA_ADMIN_PASSWORD`            | `admin@localhost`, generated | First administrator                                                                                                                                                                                              |
+| `AGENTECA_EE_MODULE`                                         | `@agenteca/ee`               | Premium module to load if it is installed                                                                                                                                                                        |
+| `AGENTECA_WEB_URL`                                           | none                         | Address of the web site; package objects then carry a `webUrl` link                                                                                                                                              |
+| `AGENTECA_GITHUB_CLIENT_ID`, `AGENTECA_GITHUB_CLIENT_SECRET` | none                         | GitHub OAuth App for sign-in with GitHub (both or neither)                                                                                                                                                       |
+| `AGENTECA_ADMIN_GITHUB`                                      | none                         | Comma-separated GitHub logins that get the administrator role                                                                                                                                                    |
+| `AGENTECA_REFRESH_HOURS`                                     | `6`                          | How often every package is read again for new tags and GitHub stars; `0` turns it off                                                                                                                            |
+| `AGENTECA_GITHUB_TOKEN`                                      | none                         | Token of the server, without any scope, used to read the stars of public repositories (5,000 requests per hour). Without it, the OAuth App credentials are used, or no credentials at all (60 requests per hour) |
+| `AGENTECA_OPENAI_APPS_CHALLENGE`                             | none                         | Domain-verification token of the OpenAI plugin directory, served as plain text at `/.well-known/openai-apps-challenge`                                                                                           |
+| `AGENTECA_TRUST_PROXY`                                       | none                         | `1` behind one reverse proxy: the caller address (used in memory only, for the install counts and the limit below) is the last `X-Forwarded-For` entry                                                           |
+| `AGENTECA_RATE_PER_MINUTE`                                   | `1200`                       | Behind the proxy (`AGENTECA_TRUST_PROXY`), requests one address can send per minute, a quarter of them at once; `0`: no limit. Ten times more on `/mcp`; editors and administrators are not limited              |
 
 Put the server behind a TLS proxy: it does not handle HTTPS itself, and tokens travel in the `Authorization` header.
 
@@ -61,21 +62,21 @@ The contract is [`openapi.json`](openapi.json) (OpenAPI 3.1), also served at `/a
 
 API messages are in English: they are read by programs and administrators. Interfaces that show them to people (the web site, the extensions) translate their own texts.
 
-| Route | Purpose | Access |
-|---|---|---|
-| `GET /api/v1/packages?q=&tool=&catalog=` | Search | Public for public catalogs |
-| `GET /api/v1/packages/{id}` | Details | same |
-| `GET /api/v1/packages/{id}/versions` | Indexed versions | same |
-| `GET /api/v1/packages/{id}/versions/{version}` | Primitives, files, scan findings | same |
-| `GET /api/v1/packages/{id}/versions/{version}/file?path=` | Text of a file | same |
-| `POST /api/v1/packages` | Adds a repository to the catalog | Editor |
-| `POST /api/v1/packages/{id}/refresh` | Reads the repository again | Editor |
-| `DELETE /api/v1/packages/{id}` | Removes a package | Administrator |
-| `GET /api/v1/catalogs/{slug}/export/{format}` | Native marketplace (`claude`, `codex`, `copilot`, `cursor`) | Same as reading |
-| `GET`/`POST /api/v1/catalogs`, `PUT`/`DELETE …/members/{userId}` | Catalogs and members | Administrator to write |
-| `POST /api/v1/auth/login`, `/logout`, `GET /api/v1/me` | Session | — |
-| `GET`/`POST`/`DELETE /api/v1/tokens` | Personal API tokens | Signed in |
-| `GET`/`POST /api/v1/users` | Accounts | Administrator |
+| Route                                                            | Purpose                                                     | Access                     |
+| ---------------------------------------------------------------- | ----------------------------------------------------------- | -------------------------- |
+| `GET /api/v1/packages?q=&tool=&catalog=`                         | Search                                                      | Public for public catalogs |
+| `GET /api/v1/packages/{id}`                                      | Details                                                     | same                       |
+| `GET /api/v1/packages/{id}/versions`                             | Indexed versions                                            | same                       |
+| `GET /api/v1/packages/{id}/versions/{version}`                   | Primitives, files, scan findings                            | same                       |
+| `GET /api/v1/packages/{id}/versions/{version}/file?path=`        | Text of a file                                              | same                       |
+| `POST /api/v1/packages`                                          | Adds a repository to the catalog                            | Editor                     |
+| `POST /api/v1/packages/{id}/refresh`                             | Reads the repository again                                  | Editor                     |
+| `DELETE /api/v1/packages/{id}`                                   | Removes a package                                           | Administrator              |
+| `GET /api/v1/catalogs/{slug}/export/{format}`                    | Native marketplace (`claude`, `codex`, `copilot`, `cursor`) | Same as reading            |
+| `GET`/`POST /api/v1/catalogs`, `PUT`/`DELETE …/members/{userId}` | Catalogs and members                                        | Administrator to write     |
+| `POST /api/v1/auth/login`, `/logout`, `GET /api/v1/me`           | Session                                                     | —                          |
+| `GET`/`POST`/`DELETE /api/v1/tokens`                             | Personal API tokens                                         | Signed in                  |
+| `GET`/`POST /api/v1/users`                                       | Accounts                                                    | Administrator              |
 
 Example:
 
