@@ -124,14 +124,17 @@ describe('what is sent and read', () => {
     expect(await readdir(path.join(cache, 'git'))).toEqual(['abc']);
   });
 
-  it('reads two repositories at a time at most, and all of them in the end', async () => {
+  it('reads the same repository once at a time: the first copy is made without a clash', async () => {
     const repo = await gitRepo(demoPackage('1.0.0'), 'v1.0.0');
-    const h = await harness({ 'github.com/acme/demo-pack': repo });
-    const all = await Promise.allSettled([
-      ...Array.from({ length: 5 }, () => inspectSource('acme/demo-pack', h.indexer)),
-      inspectSource('./not-a-repository', h.indexer),
-      inspectSource('acme/demo-pack', h.indexer),
-    ]);
-    expect(all.map((r) => r.status)).toEqual([...Array(5).fill('fulfilled'), 'rejected', 'fulfilled']);
+    // A new copy each time: that is when two readings would get in each other's way.
+    for (let round = 0; round < 12; round++) {
+      const h = await harness({ 'github.com/acme/demo-pack': repo });
+      const all = await Promise.allSettled([
+        ...Array.from({ length: 3 }, () => inspectSource('acme/demo-pack', h.indexer)),
+        inspectSource('./not-a-repository', h.indexer),
+        inspectSource('acme/demo-pack', h.indexer),
+      ]);
+      expect(all.map((r) => r.status)).toEqual([...Array(3).fill('fulfilled'), 'rejected', 'fulfilled']);
+    }
   });
 });

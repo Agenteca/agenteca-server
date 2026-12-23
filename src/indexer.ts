@@ -268,9 +268,22 @@ async function inTurn<T>(read: () => Promise<T>): Promise<T> {
 }
 
 /** Reads a repository: its tags, then for each version kept the manifest, the content and the scan. Nothing is executed or written. */
-export function inspectSource(source: string, opts: IndexerOptions = {}): Promise<Inspection> {
-  return inTurn(() => readSource(source, opts));
+export async function inspectSource(source: string, opts: IndexerOptions = {}): Promise<Inspection> {
+  const where = repoLocation(parseSource(source).ref, indexerContext(opts.env).git);
+  // The same repository, one reading after the other: they share its copy on the disk.
+  const before = beingRead.get(where);
+  const reading = (async () => {
+    await before?.catch(() => undefined);
+    return inTurn(() => readSource(source, opts));
+  })();
+  beingRead.set(where, reading);
+  try {
+    return await reading;
+  } finally {
+    if (beingRead.get(where) === reading) beingRead.delete(where);
+  }
 }
+const beingRead = new Map<string, Promise<Inspection>>();
 
 async function readSource(source: string, opts: IndexerOptions): Promise<Inspection> {
   const { ref, base } = parseSource(source);

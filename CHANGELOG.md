@@ -22,6 +22,10 @@ This project follows [Semantic Versioning](https://semver.org/) and the
 - The administrator role given by `AGENTECA_ADMIN_GITHUB` stays with the first GitHub account seen with that login: someone who takes the login after a change of name does not get it.
 - Deployment: containers without privileges, with a memory limit, and a read-only file system for the web site; Caddy refuses requests larger than 2 MB.
 
+### Fixed
+
+- Two people adding the same repository at the same moment: one of them got an error, both readings making the same copy on the disk. They now follow one another.
+
 ### Added
 
 - Clear names: `title` on every package (« Create and edit Word documents » for docx), in the language asked for with `lang`, English otherwise. `GET` and `PUT /api/v1/packages/{id}/titles` (maintainer or editor), searched in every language, given by the MCP tools `catalog_search` and `package_info`. Migration 10 adds the table.
