@@ -35,6 +35,8 @@ export interface GitHubRepo {
   stars?: number;
   /** Size of its history, in kilobytes. */
   sizeKb?: number;
+  /** Its number on GitHub, kept when it is renamed and never used again. */
+  id?: number;
 }
 
 export class GitHubError extends Error {
@@ -176,6 +178,7 @@ export class GitHubClient {
       isAdmin: r.permissions?.admin === true,
       ...(typeof r.stargazers_count === 'number' ? { stars: r.stargazers_count } : {}),
       ...(typeof r.size === 'number' ? { sizeKb: r.size } : {}),
+      ...(typeof r.id === 'number' ? { id: r.id } : {}),
     };
   }
 
@@ -219,6 +222,7 @@ export class GitHubClient {
 }
 
 interface RawRepo {
+  id?: number;
   full_name: string;
   description?: string | null;
   private?: boolean;
@@ -228,6 +232,9 @@ interface RawRepo {
   size?: number;
   permissions?: { admin?: boolean; maintain?: boolean; push?: boolean };
 }
+
+/** What GitHub says of a public repository. */
+export type GitHubRepository = Pick<GitHubRepo, 'id' | 'stars'>;
 
 export interface GitHubStarsOptions {
   /** Token of the server (no scope needed): 5,000 requests per hour. */
@@ -240,7 +247,7 @@ export interface GitHubStarsOptions {
 }
 
 /**
- * Reads the number of stars of public repositories, with the credentials of the server (never
+ * Reads the number and the stars of public repositories, with the credentials of the server (never
  * those of a user). A rate limit stops the round: the next one resumes where it stopped.
  */
 export class GitHubStars {
@@ -258,8 +265,8 @@ export class GitHubStars {
     return api.host === 'api.github.com' ? 'github.com' : api.host;
   }
 
-  /** Stars of `owner/repo`; undefined when the repository does not exist or is private. */
-  async count(owner: string, repo: string): Promise<number | undefined> {
+  /** Number and stars of `owner/repo`; undefined when the repository does not exist or is private. */
+  async read(owner: string, repo: string): Promise<GitHubRepository | undefined> {
     const headers: Record<string, string> = {
       accept: 'application/vnd.github+json',
       'x-github-api-version': '2022-11-28',
@@ -281,9 +288,12 @@ export class GitHubStars {
     if (res.status === 404 || res.status === 451) return undefined;
     if (res.status === 403 || res.status === 429 || res.status >= 500)
       throw new GitHubError('GITHUB_UNAVAILABLE', `GitHub answered ${res.status}`);
-    const body = (await res.json().catch(() => ({}))) as { stargazers_count?: unknown; private?: unknown };
-    if (body.private === true || typeof body.stargazers_count !== 'number') return undefined;
-    return body.stargazers_count;
+    const body = (await res.json().catch(() => ({}))) as Partial<RawRepo>;
+    if (body.private === true) return undefined;
+    return {
+      ...(typeof body.id === 'number' ? { id: body.id } : {}),
+      ...(typeof body.stargazers_count === 'number' ? { stars: body.stargazers_count } : {}),
+    };
   }
 }
 

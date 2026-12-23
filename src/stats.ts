@@ -6,7 +6,7 @@
 import { createHmac, randomBytes } from 'node:crypto';
 import type { Db, PackageRow } from './db.js';
 import { GitHubError, type GitHubStars } from './github.js';
-import { parseSource } from './indexer.js';
+import { checkRepository, repositoryOf, RepositoryReader } from './repository.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 /** Days of star history kept: enough for the trend, which looks one week back. */
@@ -30,17 +30,6 @@ export function recordStars(db: Db, packageId: number, stars: number, now = new 
   db.prepare(
     'INSERT INTO package_star_history (package_id, day, stars) VALUES (?, ?, ?) ON CONFLICT (package_id, day) DO UPDATE SET stars = excluded.stars',
   ).run(packageId, day(now), stars);
-}
-
-/** Owner and name of the repository of a source, when it is hosted on `host`. */
-export function repositoryOf(source: string, host: string): { owner: string; repo: string } | undefined {
-  try {
-    const { ref } = parseSource(source);
-    if (ref.host === host && ref.owner && ref.repo) return { owner: ref.owner, repo: ref.repo };
-  } catch {
-    // not a git source
-  }
-  return undefined;
 }
 
 export interface StarsReport {
@@ -67,24 +56,22 @@ export async function refreshStars(
     )
     .all(limit) as PackageRow[];
   const report: StarsReport = { updated: 0, skipped: 0, interrupted: false };
-  const known = new Map<string, number | undefined>();
+  const reader = new RepositoryReader(stars);
   for (const pkg of rows) {
-    const repo = repositoryOf(pkg.source, stars.host);
-    if (!repo) {
+    if (!repositoryOf(pkg.source, stars.host)) {
       report.skipped++;
       continue;
     }
-    const key = `${repo.owner}/${repo.repo}`.toLowerCase();
-    if (!known.has(key)) {
-      try {
-        known.set(key, await stars.count(repo.owner, repo.repo));
-      } catch (e) {
-        if (!(e instanceof GitHubError)) throw e;
-        report.interrupted = true;
-        break;
-      }
+    let repo;
+    try {
+      repo = await reader.read(pkg.source);
+    } catch (e) {
+      if (!(e instanceof GitHubError)) throw e;
+      report.interrupted = true;
+      break;
     }
-    const count = known.get(key);
+    // The stars of another repository, now at this address, are not those of the package.
+    const count = checkRepository(db, pkg.id, repo?.id, now().toISOString()) ? repo?.stars : undefined;
     if (count === undefined) {
       db.prepare('UPDATE packages SET github_stars = NULL, github_stars_at = ? WHERE id = ?').run(
         now().toISOString(),

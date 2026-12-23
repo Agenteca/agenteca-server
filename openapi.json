@@ -374,6 +374,10 @@
               "null"
             ]
           },
+          "repositoryChanged": {
+            "type": "boolean",
+            "description": "The address on GitHub now leads to another repository than the one added: the package is hidden until the first one is back or an editor accepts the other."
+          },
           "scan": {
             "type": "string",
             "enum": [
@@ -444,6 +448,7 @@
           "latestVersion",
           "status",
           "statusReason",
+          "repositoryChanged",
           "scan",
           "contents",
           "owner",
@@ -1262,7 +1267,8 @@
               "broken",
               "license",
               "offensive",
-              "other"
+              "other",
+              "repository"
             ]
           },
           "details": {
@@ -3876,7 +3882,7 @@
           "Packages"
         ],
         "summary": "Reads the repository of a package again (maintainer or editor)",
-        "description": "New version tags are also picked up automatically every few hours.",
+        "description": "New version tags are also picked up automatically every few hours. When the address on GitHub leads to another repository than the one added, nothing is read (409 `REPOSITORY_CHANGED`) until an editor sends `acceptRepository`.",
         "security": [
           {
             "bearerAuth": []
@@ -3894,6 +3900,22 @@
             "in": "path"
           }
         ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "acceptRepository": {
+                    "type": "boolean",
+                    "description": "The repository now at this address is the right one (editor)."
+                  }
+                }
+              }
+            }
+          }
+        },
         "responses": {
           "200": {
             "description": "Package reindexed",
@@ -3916,6 +3938,16 @@
                     "package",
                     "versions"
                   ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
                 }
               }
             }
@@ -3950,6 +3982,16 @@
               }
             }
           },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
           "422": {
             "description": "Unprocessable content",
             "content": {
@@ -3962,6 +4004,16 @@
           },
           "429": {
             "description": "Too many requests",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "GitHub unavailable",
             "content": {
               "application/json": {
                 "schema": {

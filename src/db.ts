@@ -237,6 +237,11 @@ export const MIGRATIONS: string[] = [
     PRIMARY KEY (package_id, locale)
   );
   `,
+  // 11: Number of the GitHub repository of a package, and of another one found since at its address.
+  `
+  ALTER TABLE packages ADD COLUMN github_repo_id INTEGER;
+  ALTER TABLE packages ADD COLUMN github_repo_other INTEGER;
+  `,
 ];
 
 /** Opens the database (file or `:memory:`) and applies the missing migrations. */
@@ -302,6 +307,10 @@ export interface PackageRow {
   /** Stars of the GitHub repository at the last check (null: not on GitHub, or not checked yet). */
   github_stars: number | null;
   github_stars_at: string | null;
+  /** Number GitHub gave to the repository that was added (null: not on GitHub, or not known yet). */
+  github_repo_id: number | null;
+  /** Number of the repository found since at the same address, when it is another one. */
+  github_repo_other: number | null;
   created_at: string;
   updated_at: string;
 }

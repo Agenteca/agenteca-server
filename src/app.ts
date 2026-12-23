@@ -44,6 +44,7 @@ import {
   GitHubError,
   type GitHubOptions,
   type GitHubRepo,
+  type GitHubRepository,
   type GitHubStars,
   GITHUB_TOKEN_TTL_MS,
   GitHubTokenStore,
@@ -69,9 +70,16 @@ import {
   type RatingSummary,
   recordInstall,
   recordStars,
-  repositoryOf,
   trendScores,
 } from './stats.js';
+import {
+  acceptRepository,
+  checkRepository,
+  isAnotherRepository,
+  REPOSITORY_CHANGED,
+  repositoryOf,
+  RepositoryReader,
+} from './repository.js';
 
 export const API_VERSION = '0.2.0';
 
@@ -234,6 +242,10 @@ const PackageSchema = z
     latestVersion: z.string().nullable(),
     status: PackageStatusSchema,
     statusReason: z.string().nullable(),
+    repositoryChanged: z.boolean().openapi({
+      description:
+        'The address on GitHub now leads to another repository than the one added: the package is hidden until the first one is back or an editor accepts the other.',
+    }),
     scan: z.enum(['clean', 'warnings', 'blocked']).openapi({
       description: 'Result of the security scan for the latest version.',
     }),
@@ -379,7 +391,8 @@ const ReportSchema = z
     review: ReviewSchema.nullable().openapi({
       description: 'The review reported, when the report is about a review.',
     }),
-    reason: ReportReasonSchema,
+    /** `repository`: written by the catalog itself, see `repositoryChanged`. */
+    reason: z.enum([...ReportReasonSchema.options, 'repository']),
     details: z.string(),
     status: z.enum(['open', 'dismissed', 'actioned']),
     reporter: z.string().nullable(),
@@ -787,6 +800,7 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
       latestVersion: pkg.latest_version,
       status: pkg.status,
       statusReason: pkg.status_reason,
+      repositoryChanged: pkg.github_repo_other !== null,
       scan,
       contents,
       owner: ownerDto(pkg.owner_user_id),
@@ -941,16 +955,19 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
     }
     return repo;
   };
-  /** Stores the GitHub stars of a package; a failure only leaves them for the next refresh. */
-  const updateStars = async (packageId: number, source: string, known?: number): Promise<void> => {
-    let count = known;
-    const stars = options.stars;
-    if (count === undefined && stars) {
-      const repo = repositoryOf(source, stars.host);
-      if (repo) count = await stars.count(repo.owner, repo.repo).catch(() => undefined);
-    }
-    if (count !== undefined) recordStars(db, packageId, count);
+  /**
+   * The repository now at an address, read with the credentials of the server (never those of a user).
+   * GitHub has to answer only when there is a number to compare: without it, nothing is told.
+   */
+  const repositoryAt = async (source: string): Promise<GitHubRepository | undefined> => {
+    const read = new RepositoryReader(options.stars).read(source);
+    const known = db
+      .prepare('SELECT 1 FROM packages WHERE source = ? AND github_repo_id IS NOT NULL')
+      .get(parseSource(source).base);
+    return known ? viaGitHub(() => read) : read.catch(() => undefined);
   };
+  const anotherRepository = (hint: string): HttpError =>
+    new HttpError(409, 'REPOSITORY_CHANGED', `${REPOSITORY_CHANGED}: ${hint}`);
   const takeAttempt = (c: Context<Env>): void => {
     if (!attempts.take(`user:${currentUser(c).id}`))
       throw new HttpError(429, 'RATE_LIMITED', 'too many repository reads; try again in an hour');
@@ -1807,6 +1824,7 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
         takeAttempt(c);
         repo = await assertMaintainer(c, body.source);
       }
+      const now = repo ?? (await repositoryAt(body.source));
       const insp = await inspectSource(body.source, options.indexer);
       // The same repository is listed once per catalog: adding it again reads it again.
       const listed = db
@@ -1824,6 +1842,14 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
         (db.prepare('SELECT * FROM packages WHERE catalog_id = ? AND name = ?').get(catalog.id, name) as
           PackageRow | undefined);
       const sameSource = existing?.source === insp.source;
+      // Another repository than the one listed: only the person who added it, and can write to this
+      // one too, confirms it by adding it again.
+      const replaced = existing && sameSource && isAnotherRepository(existing, now?.id);
+      if (replaced && (!repo || existing.owner_user_id !== user.id)) {
+        checkRepository(db, existing.id, now?.id);
+        audit(c, 'package.publish', 'denied', existing.name, { reason: 'another repository' });
+        throw anotherRepository('the catalog team has to confirm it');
+      }
       if (body.dryRun)
         return c.json(
           previewDto(
@@ -1865,7 +1891,9 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
         status: review.decision === 'pending' ? 'pending' : 'published',
         ownerUserId: user.id,
       });
-      await updateStars(result.packageId, insp.source, repo?.stars);
+      if (replaced && now?.id !== undefined) acceptRepository(db, result.packageId, now.id);
+      else checkRepository(db, result.packageId, now?.id);
+      if (now?.stars !== undefined) recordStars(db, result.packageId, now.stars);
       audit(c, 'package.publish', 'success', result.name, {
         catalog: catalog.slug,
         versions: result.versions,
@@ -2256,24 +2284,55 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
       path: '/api/v1/packages/{id}/refresh',
       tags: ['Packages'],
       summary: 'Reads the repository of a package again (maintainer or editor)',
-      description: 'New version tags are also picked up automatically every few hours.',
+      description:
+        'New version tags are also picked up automatically every few hours. When the address on GitHub leads to another repository than the one added, nothing is read (409 `REPOSITORY_CHANGED`) until an editor sends `acceptRepository`.',
       security,
-      request: { params: IdParam },
+      request: {
+        params: IdParam,
+        body: {
+          required: false,
+          content: {
+            'application/json': {
+              schema: z.object({
+                acceptRepository: z.boolean().optional().openapi({
+                  description: 'The repository now at this address is the right one (editor).',
+                }),
+              }),
+            },
+          },
+        },
+      },
       responses: {
         200: json(z.object({ package: PackageSchema, versions: z.array(z.string()) }), 'Package reindexed'),
+        400: errors[400],
         401: errors[401],
         403: errors[403],
         404: errors[404],
+        409: errors[409],
         422: errors[422],
         429: errors[429],
+        502: errors[502],
       },
     }),
     async (c) => {
       const { pkg, catalog } = readablePackage(c, c.req.valid('param').id);
       requireManage(c, pkg, catalog, 'package.refresh');
-      if (!allowed(c, 'package.publish', catalog)) takeAttempt(c);
+      const editor = allowed(c, 'package.publish', catalog);
+      if (!editor) takeAttempt(c);
+      const body =
+        (c.req.header('content-type')?.includes('application/json') ? c.req.valid('json') : {}) ?? {};
+      const now = await repositoryAt(pkg.source);
+      if (body.acceptRepository && editor && now?.id !== undefined) {
+        acceptRepository(db, pkg.id, now.id);
+        audit(c, 'package.accept-repository', 'success', pkg.name, { repository: now.id });
+      } else if (!checkRepository(db, pkg.id, now?.id))
+        throw anotherRepository(
+          editor
+            ? 'send "acceptRepository" if it is the right one'
+            : 'add it again if it is yours, or ask the catalog team',
+        );
       const result = await indexPackage(db, catalog.id, pkg.source, { name: pkg.name }, options.indexer);
-      await updateStars(pkg.id, pkg.source);
+      if (now?.stars !== undefined) recordStars(db, pkg.id, now.stars);
       audit(c, 'package.refresh', 'success', pkg.name, { versions: result.versions });
       return c.json(
         {
@@ -2350,6 +2409,10 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
       require(c, 'package.submit', catalog);
       takeAttempt(c);
       const repo = await assertMaintainer(c, pkg.source, 'package.claim');
+      if (!checkRepository(db, pkg.id, repo.id)) {
+        audit(c, 'package.claim', 'denied', pkg.name, { reason: 'another repository' });
+        throw anotherRepository('ask the catalog team');
+      }
       const [owner, name] = repo.fullName.split('/') as [string, string];
       const sameRepo = (p: PackageRow): boolean => {
         const r = repositoryOf(p.source, githubHost!);
@@ -2360,7 +2423,7 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
             db
               .prepare("SELECT * FROM packages WHERE catalog_id = ? AND status != 'removed' ORDER BY name")
               .all(catalog.id) as PackageRow[]
-          ).filter(sameRepo)
+          ).filter((p) => sameRepo(p) && !isAnotherRepository(p, repo.id))
         : [pkg];
       // Whether each current maintainer can write to the repository: asked once per account.
       const maintains = new Map<number, boolean>();
@@ -3021,10 +3084,15 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
     (c) => {
       const { pkg, catalog } = readablePackage(c, c.req.valid('param').id);
       require(c, 'package.delete', catalog);
-      const blocked = scanOf(latestVersionRow(pkg)) === 'blocked';
+      const reason =
+        pkg.github_repo_other !== null
+          ? REPOSITORY_CHANGED
+          : scanOf(latestVersionRow(pkg)) === 'blocked'
+            ? 'the security scan blocks every indexed version'
+            : null;
       db.prepare('UPDATE packages SET status = ?, status_reason = ?, updated_at = ? WHERE id = ?').run(
-        blocked ? 'blocked' : 'published',
-        blocked ? 'the security scan blocks every indexed version' : null,
+        reason ? 'blocked' : 'published',
+        reason,
         new Date().toISOString(),
         pkg.id,
       );
