@@ -98,9 +98,13 @@ export function installCommand(name: string, opts: RemoteMcpOptions, tool?: stri
   return `ahub add ${name}@${opts.registry ?? 'agenteca'}${tool ? ` --tool ${tool}` : ''}`;
 }
 
+/** A package without version tags is read from a branch, whose name ("main") is not a version. */
+const isBranch = (version: string | null): version is string => version !== null && !/\d/.test(version);
+const numbered = (version: string | null): string | null => (isBranch(version) ? null : version);
+
 function card(p: ApiPackage, opts: RemoteMcpOptions): string {
   const meta = [
-    p.latestVersion,
+    numbered(p.latestVersion),
     p.tools.map((t) => TOOL_NAMES[t] ?? t).join(', '),
     p.rating.count > 0 && p.rating.average ? `★ ${p.rating.average.toFixed(1)} (${p.rating.count})` : '',
     p.stars ? `GitHub ☆ ${p.stars}` : '',
@@ -180,7 +184,7 @@ export function createRemoteMcp(opts: RemoteMcpOptions): McpServer {
           name: p.name,
           ...(p.title ? { title: p.title } : {}),
           description: p.description,
-          version: p.latestVersion,
+          version: numbered(p.latestVersion),
           tools: p.tools,
           tags: p.tags,
           license: p.license,
@@ -227,7 +231,7 @@ export function createRemoteMcp(opts: RemoteMcpOptions): McpServer {
         );
       const cmd = installCommand(pkg.name, opts, tool);
       const lines = [
-        `${pkg.name}${pkg.latestVersion ? ` ${pkg.latestVersion}` : ''} — ${pkg.repository}`,
+        `${pkg.name}${isBranch(pkg.latestVersion) ? ` (branch ${pkg.latestVersion})` : pkg.latestVersion ? ` ${pkg.latestVersion}` : ''} — ${pkg.repository}`,
         pkg.title ?? '',
         pkg.description ?? 'No description.',
         `Works with: ${pkg.tools.map((t) => TOOL_NAMES[t] ?? t).join(', ')} · License: ${pkg.license ?? 'not stated'}`,
@@ -258,7 +262,8 @@ export function createRemoteMcp(opts: RemoteMcpOptions): McpServer {
           .replace('\n1. ', '\n\n1. '),
         {
           name: pkg.name,
-          version: pkg.latestVersion,
+          version: numbered(pkg.latestVersion),
+          ...(isBranch(pkg.latestVersion) ? { branch: pkg.latestVersion } : {}),
           repository: pkg.repository,
           description: pkg.description,
           license: pkg.license,

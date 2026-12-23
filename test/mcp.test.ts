@@ -7,8 +7,8 @@ afterAll(cleanupTmp);
 const ID = 'github.com/acme/demo-pack';
 const HEADERS = { accept: 'application/json, text/event-stream', 'content-type': 'application/json' };
 
-async function setup() {
-  const repo = await gitRepo(demoPackage('1.0.0'), 'v1.0.0');
+async function setup({ tagged } = { tagged: true }) {
+  const repo = await gitRepo(demoPackage('1.0.0'), tagged ? 'v1.0.0' : undefined);
   const h = await harness({ [ID]: repo });
   const created = await h.call('POST', '/api/v1/packages', {
     token: h.tokens.editor,
@@ -57,6 +57,23 @@ describe('remote MCP server (/mcp)', () => {
       await rpc('tools/call', { name: 'catalog_search', arguments: { query: 'nothing-like-this' } })
     ).result;
     expect(none.content[0].text).toBe('No package found.');
+  });
+
+  it('gives the version of a package, never the name of a branch in its place', async () => {
+    const read = async (rpc: Awaited<ReturnType<typeof setup>>['rpc']) => ({
+      search: (await rpc('tools/call', { name: 'catalog_search', arguments: { query: 'demo' } })).result,
+      info: (await rpc('tools/call', { name: 'package_info', arguments: { name: 'demo-pack' } })).result,
+    });
+    const tagged = await read((await setup()).rpc);
+    expect(tagged.search.structuredContent.results[0].version).toMatch(/1\.0\.0/);
+    expect(tagged.info.structuredContent.version).toMatch(/1\.0\.0/);
+    expect(tagged.info.structuredContent).not.toHaveProperty('branch');
+
+    const untagged = await read((await setup({ tagged: false })).rpc);
+    expect(untagged.search.structuredContent.results[0].version).toBeNull();
+    expect(untagged.search.content[0].text).not.toContain('· main ·');
+    expect(untagged.info.structuredContent).toMatchObject({ version: null, branch: 'main' });
+    expect(untagged.info.content[0].text).toContain('demo-pack (branch main) — ');
   });
 
   it('reads a package with its contents, scan and plan-first install steps', async () => {

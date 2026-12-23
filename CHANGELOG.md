@@ -7,6 +7,7 @@ This project follows [Semantic Versioning](https://semver.org/) and the
 
 ### Changed
 
+- The MCP server no longer gives the name of a branch ("main") as the version of a package without version tags: `version` is `null`, and `package_info` names the branch in `branch`.
 - `@agenteca/core` 0.7.0.
 - Search by need: a request in plain words (« relire mon code », « répondre à un client », « résumer une réunion », 审查代码) finds the packages that do it. Accents and punctuation are ignored, small words and generic verbs dropped, set phrases (« réseaux sociaux », « compte rendu ») read as one, each word also stands for its synonyms in the five languages of the site, and Chinese is split into the words it knows. Whole words are compared, never a piece of one: « recruter » no longer finds « threat » through « hr ». The name, the clear names, the skills inside, the tags, the descriptions and the examples count in that order, the word itself more than a synonym. When some packages do all of what is asked, those that match one word only are left out; when none does, `partial` says so in the answer. A featured package wins a close match, then GitHub stars break ties.
 - The tools a package is listed for leave out those for which installing it writes nothing (`deployableTargets` of `@agenteca/core`): an agent for a tool without agents, a package whose only hook runs one of its scripts. The automatic refresh corrects the packages already indexed.
