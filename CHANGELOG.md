@@ -14,6 +14,14 @@ This project follows [Semantic Versioning](https://semver.org/) and the
 - Search by need: a request in plain words (« relire mon code », « répondre à un client », « résumer une réunion », 审查代码) finds the packages that do it. Accents and punctuation are ignored, small words and generic verbs dropped, set phrases (« réseaux sociaux », « compte rendu ») read as one, each word also stands for its synonyms in the five languages of the site, and Chinese is split into the words it knows. Whole words are compared, never a piece of one: « recruter » no longer finds « threat » through « hr ». The name, the clear names, the skills inside, the tags, the descriptions and the examples count in that order, the word itself more than a synonym. When some packages do all of what is asked, those that match one word only are left out; when none does, `partial` says so in the answer. A featured package wins a close match, then GitHub stars break ties.
 - The tools a package is listed for leave out those for which installing it writes nothing (`deployableTargets` of `@agenteca/core`): an agent for a tool without agents, a package whose only hook runs one of its scripts. The automatic refresh corrects the packages already indexed.
 
+### Security
+
+- Sign-in: ten attempts in fifteen minutes from one address and twenty for one account, then 429. A password is checked without holding up the other requests, and an unknown account takes as long as a wrong password. Expired sessions are erased.
+- A request larger than 32 KB without an account, or 256 KB with one, is refused (413 `BODY_TOO_LARGE`): checking a long list held up the whole server.
+- Repositories larger than 500 MB, and versions whose content is larger than 400 MB or 30,000 files, are refused (`REPOSITORY_TOO_LARGE`); two repositories are read at the same time at most, none when less than 2 GB are left on the disk, and a repository that stops sending is given up after a minute. Any GitHub account could fill the disk or the memory of the server.
+- The administrator role given by `AGENTECA_ADMIN_GITHUB` stays with the first GitHub account seen with that login: someone who takes the login after a change of name does not get it.
+- Deployment: containers without privileges, with a memory limit, and a read-only file system for the web site; Caddy refuses requests larger than 2 MB.
+
 ### Added
 
 - Clear names: `title` on every package (« Create and edit Word documents » for docx), in the language asked for with `lang`, English otherwise. `GET` and `PUT /api/v1/packages/{id}/titles` (maintainer or editor), searched in every language, given by the MCP tools `catalog_search` and `package_info`. Migration 10 adds the table.

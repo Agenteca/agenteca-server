@@ -56,6 +56,13 @@ On first start, the server creates an administrator account. Without `AGENTECA_A
 
 Put the server behind a TLS proxy: it does not handle HTTPS itself, and tokens travel in the `Authorization` header.
 
+## Security
+
+- Sign-in: ten attempts in fifteen minutes from one address, twenty for one account. Passwords are kept as scrypt hashes, tokens as SHA-256 hashes.
+- Requests: 32 KB at most without an account, 256 KB with one; the number per minute is limited by `AGENTECA_RATE_PER_MINUTE`.
+- Repositories: 500 MB at most for one added by its maintainer, 400 MB and 30,000 files for a version; two are read at the same time, none when less than 2 GB are left on the disk.
+- Libraries: the image is built from the exact versions of `docker/package-lock.json`. `docker/update-lock.sh` writes it again, after a change of dependencies or to take their corrections.
+
 ## API
 
 The contract is [`openapi.json`](openapi.json) (OpenAPI 3.1), also served at `/api/v1/openapi.json`. It is generated from the code (`npm run openapi`) and a test fails if the committed file drifts from it.

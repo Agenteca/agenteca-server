@@ -1,6 +1,11 @@
 {$AGENTECA_DOMAIN} {
 	encode zstd gzip
 
+	# No form or API call is larger.
+	request_body {
+		max_size 2MB
+	}
+
 	# The API, its health check, the MCP server and the OpenCode skill catalog go to the server; everything else is the web catalog.
 	@api path /api/* /healthz /mcp /opencode/* /.well-known/openai-apps-challenge
 	handle @api {
@@ -14,6 +19,9 @@
 		Strict-Transport-Security "max-age=31536000"
 		X-Content-Type-Options "nosniff"
 		Referrer-Policy "strict-origin-when-cross-origin"
+		X-Frame-Options "DENY"
+		Cross-Origin-Opener-Policy "same-origin"
+		Permissions-Policy "camera=(), geolocation=(), microphone=(), payment=(), usb=()"
 		-Server
 	}
 }

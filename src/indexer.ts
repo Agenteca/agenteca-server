@@ -11,12 +11,15 @@ import {
   parseDepString,
   type ProjectContext,
   repoLocation,
+  revParse,
   scanFiles,
   sha256Hex,
   SUPPORTED_TARGETS,
   versionsFromTags,
 } from '@agenteca/core';
+import { mkdir, readdir, rm, statfs } from 'node:fs/promises';
 import os from 'node:os';
+import path from 'node:path';
 import semver from 'semver';
 import type { Db, PackageRow, PackageStatus } from './db.js';
 
@@ -24,6 +27,10 @@ export interface IndexerOptions {
   env?: NodeJS.ProcessEnv;
   /** Maximum number of versions (most recent SemVer tags) indexed per package. */
   maxVersions?: number;
+  /** Largest content read for one version (400 MB). */
+  maxBytes?: number;
+  /** Room left on the disk under which no repository is copied (2 GB). */
+  minFreeBytes?: number;
 }
 
 export interface IndexResult {
@@ -201,11 +208,75 @@ export function toolsFromSummary(summary: {
   return deployable ? tools.filter((t) => deployable.includes(t)) : tools;
 }
 
+/** Largest content read for one version: a package is text, and everything read is held in memory. */
+const MAX_BYTES = 400 * 1024 * 1024;
+const MAX_FILES = 30_000;
+
+/** Refuses a version whose files, once unpacked, would take the memory of the server. */
+async function assertReasonable(
+  ref: DepRef,
+  ctx: ProjectContext,
+  version: string | undefined,
+  maxBytes = MAX_BYTES,
+): Promise<void> {
+  const dir = await ensureMirror(repoLocation(ref, ctx.git), ctx.git, false);
+  const commit = await revParse(dir, version ?? 'HEAD');
+  // A reference that is not there: said by the reading itself.
+  if (!commit) return;
+  const files = (await git(['--git-dir', dir, 'ls-tree', '-r', '-l', '--full-tree', commit])).split('\n');
+  const bytes = files.reduce((sum, line) => sum + (Number(/^\S+ blob \S+ +(\d+)\t/.exec(line)?.[1]) || 0), 0);
+  if (bytes > maxBytes || files.length > MAX_FILES)
+    throw new IndexError(
+      422,
+      'REPOSITORY_TOO_LARGE',
+      `the repository is too large to be read (${Math.round(bytes / 1024 / 1024)} MB, ${files.length} files)`,
+    );
+}
+
+/** Room kept on the disk of the copies: the database, next to them, stops working without any. */
+const MIN_FREE_BYTES = 2 * 1024 * 1024 * 1024;
+
+async function assertRoom(cacheDir: string, minFreeBytes = MIN_FREE_BYTES): Promise<void> {
+  await mkdir(cacheDir, { recursive: true });
+  const { bavail, bsize } = await statfs(cacheDir);
+  if (bavail * bsize < minFreeBytes)
+    throw new IndexError(503, 'STORAGE_FULL', 'the server has no room left to read a repository');
+}
+
+/** Removes the copies that a stop of the server interrupted: nothing would ever use nor erase them. */
+export async function removeUnfinishedCopies(cacheDir: string): Promise<void> {
+  const dir = path.join(cacheDir, 'git');
+  for (const name of await readdir(dir).catch(() => []))
+    if (name.includes('.tmp-')) await rm(path.join(dir, name), { recursive: true, force: true });
+}
+
+/** Repositories read at the same time, whoever asks; the next ones wait for their turn. */
+const MAX_READINGS = 2;
+let readings = 0;
+const waiting: Array<() => void> = [];
+async function inTurn<T>(read: () => Promise<T>): Promise<T> {
+  if (readings >= MAX_READINGS) await new Promise<void>((go) => waiting.push(go));
+  else readings++;
+  try {
+    return await read();
+  } finally {
+    const next = waiting.shift();
+    // The place goes straight to the next one.
+    if (next) next();
+    else readings--;
+  }
+}
+
 /** Reads a repository: its tags, then for each version kept the manifest, the content and the scan. Nothing is executed or written. */
-export async function inspectSource(source: string, opts: IndexerOptions = {}): Promise<Inspection> {
+export function inspectSource(source: string, opts: IndexerOptions = {}): Promise<Inspection> {
+  return inTurn(() => readSource(source, opts));
+}
+
+async function readSource(source: string, opts: IndexerOptions): Promise<Inspection> {
   const { ref, base } = parseSource(source);
   const ctx = indexerContext(opts.env);
   const shortName = ref.virtualPath ? ref.virtualPath.split('/').pop()! : ref.repo!;
+  await assertRoom(ctx.git.cacheDir, opts.minFreeBytes);
 
   let refs;
   try {
@@ -230,6 +301,7 @@ export async function inspectSource(source: string, opts: IndexerOptions = {}): 
   for (const t of targets) {
     const dep = t.ref ? `${base}#${t.ref}` : base;
     try {
+      await assertReasonable(ref, ctx, t.ref, opts.maxBytes);
       const info = await inspectPackage(ctx, dep, { includeText: true });
       versions.push({
         version: t.version,
@@ -246,6 +318,7 @@ export async function inspectSource(source: string, opts: IndexerOptions = {}): 
   let fromTags = ordered.length > 0;
   if (versions.length === 0 && fromTags) {
     try {
+      await assertReasonable(ref, ctx, undefined, opts.maxBytes);
       const info = await inspectPackage(ctx, base, { includeText: true });
       versions.push({
         version: refs.defaultBranch ?? 'HEAD',

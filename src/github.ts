@@ -33,6 +33,8 @@ export interface GitHubRepo {
   isAdmin: boolean;
   /** Stars of the repository (undefined when GitHub does not give them). */
   stars?: number;
+  /** Size of its history, in kilobytes. */
+  sizeKb?: number;
 }
 
 export class GitHubError extends Error {
@@ -173,6 +175,7 @@ export class GitHubClient {
         r.permissions?.push === true || r.permissions?.maintain === true || r.permissions?.admin === true,
       isAdmin: r.permissions?.admin === true,
       ...(typeof r.stargazers_count === 'number' ? { stars: r.stargazers_count } : {}),
+      ...(typeof r.size === 'number' ? { sizeKb: r.size } : {}),
     };
   }
 
@@ -222,6 +225,7 @@ interface RawRepo {
   fork?: boolean;
   pushed_at?: string | null;
   stargazers_count?: number;
+  size?: number;
   permissions?: { admin?: boolean; maintain?: boolean; push?: boolean };
 }
 
@@ -330,6 +334,15 @@ export class RateLimiter {
     }
     recent.push(now);
     this.hits.set(key, recent);
+    // Keys can come from anyone (an address typed at sign-in): the old ones are not kept.
+    if (this.hits.size > 10_000)
+      for (const [k, times] of this.hits)
+        if (times.every((t) => t <= now - this.windowMs)) this.hits.delete(k);
     return true;
+  }
+
+  /** Gives back the attempts of a key. */
+  forget(key: string): void {
+    this.hits.delete(key);
   }
 }

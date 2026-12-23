@@ -9,6 +9,7 @@ import { bootstrapAdmin } from './auth.js';
 import { openDb } from './db.js';
 import { loadExtensions } from './extensions.js';
 import { GitHubStars } from './github.js';
+import { removeUnfinishedCopies } from './indexer.js';
 import { startRefreshLoop } from './refresh.js';
 import { perMinute } from './throttle.js';
 
@@ -44,9 +45,12 @@ async function main(): Promise<void> {
   }
 
   const extensions = await loadExtensions();
-  const indexer = {
-    env: { ...process.env, AHUB_CACHE_DIR: process.env.AHUB_CACHE_DIR ?? path.join(dataDir, 'cache') },
-  };
+  // git gives up on a repository that sends almost nothing for a minute: two are read at a time.
+  process.env.GIT_HTTP_LOW_SPEED_LIMIT ??= '1000';
+  process.env.GIT_HTTP_LOW_SPEED_TIME ??= '60';
+  const cacheDir = process.env.AHUB_CACHE_DIR ?? path.join(dataDir, 'cache');
+  const indexer = { env: { ...process.env, AHUB_CACHE_DIR: cacheDir } };
+  await removeUnfinishedCopies(cacheDir);
   const { AGENTECA_GITHUB_CLIENT_ID: clientId, AGENTECA_GITHUB_CLIENT_SECRET: clientSecret } = process.env;
   if (Boolean(clientId) !== Boolean(clientSecret))
     throw new Error('AGENTECA_GITHUB_CLIENT_ID and AGENTECA_GITHUB_CLIENT_SECRET go together');

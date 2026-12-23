@@ -4,9 +4,10 @@ import { handleMcpRequest } from './mcp.js';
 import { OPENCODE_HUB_SKILL } from './opencode-skill.js';
 import { badgeSvg, packageBadge } from './badge.js';
 import { qualityOf } from './quality.js';
+import { bodyLimit } from 'hono/body-limit';
 import { Memory } from './memory.js';
 import { isPartial, keeper, type Match, matchDoc, parseQuery, type ReadyDoc, readyDoc } from './search.js';
-import { Throttle } from './throttle.js';
+import { network, Throttle } from './throttle.js';
 import { createRoute, OpenAPIHono, z } from '@hono/zod-openapi';
 import type { Context } from 'hono';
 import {
@@ -104,6 +105,8 @@ export interface AppOptions {
     /** Repository reads (previews, additions, refreshes) a maintainer can ask for per hour. */
     attemptsPerHour?: number;
     reportsPerDay?: number;
+    /** Attempts to sign in from one address in fifteen minutes; twice as many for one account. */
+    signInsPerQuarterHour?: number;
     /** Reviews written or edited per account and per day. */
     reviewsPerDay?: number;
     /** Installs one computer can report per day (each package and tool counts once a day). */
@@ -115,7 +118,7 @@ export interface AppOptions {
 
 class HttpError extends Error {
   constructor(
-    readonly status: 400 | 401 | 403 | 404 | 409 | 422 | 429 | 502,
+    readonly status: 400 | 401 | 403 | 404 | 409 | 413 | 422 | 429 | 502,
     readonly code: string,
     message: string,
   ) {
@@ -506,6 +509,8 @@ const repositoryOwner = (source: string): string | undefined => {
   return parts[0] && parts[1] ? parts[0] : undefined;
 };
 type Contents = z.infer<typeof ContentsSchema>;
+/** Largest repository a maintainer can add: it is copied on the disk of the server. */
+const MAX_REPOSITORY_KB = 500 * 1024;
 /** The order of `localeCompare`, much faster on a long list. */
 const alphabetical = new Intl.Collator().compare;
 
@@ -572,6 +577,16 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
     await next();
     return undefined;
   });
+  // Nothing sent here is large, a package is read from its repository; and checking a long list
+  // holds up the other requests, all the more when it comes from no one in particular.
+  const tooLarge = (kb: number) =>
+    bodyLimit({
+      maxSize: kb * 1024,
+      onError: (c) =>
+        c.json({ error: { code: 'BODY_TOO_LARGE', message: `the request is larger than ${kb} KB` } }, 413),
+    });
+  const [fromAnyone, fromAccount] = [tooLarge(32), tooLarge(256)];
+  app.use('*', (c, next) => (c.get('user') ? fromAccount : fromAnyone)(c, next));
 
   // --- Helpers -------------------------------------------------------------
 
@@ -580,6 +595,10 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
   const githubTokens = new GitHubTokenStore();
   const limits = options.limits ?? {};
   const attempts = new RateLimiter(limits.attemptsPerHour ?? 30, 60 * 60 * 1000);
+  // Twice as many for an account as for an address: one computer alone cannot lock someone out.
+  const signInsPerAddress = limits.signInsPerQuarterHour ?? 10;
+  const signInsFrom = new RateLimiter(signInsPerAddress, 15 * 60 * 1000);
+  const signInsTo = new RateLimiter(2 * signInsPerAddress, 15 * 60 * 1000);
   const reportLimiter = new RateLimiter(limits.reportsPerDay ?? 10, 24 * 60 * 60 * 1000);
   const installGuard = new InstallGuard(limits.installsPerCallerPerDay ?? 100);
   const webUrl = options.webUrl?.replace(/\/+$/, '');
@@ -906,6 +925,12 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
     const repo = await viaGitHub(() => github.repository(githubToken(c), ref.owner!, ref.repo!));
     if (repo.private)
       throw new HttpError(422, 'REPOSITORY_PRIVATE', 'a public catalog can only list public repositories');
+    if ((repo.sizeKb ?? 0) > MAX_REPOSITORY_KB)
+      throw new HttpError(
+        422,
+        'REPOSITORY_TOO_LARGE',
+        `the repository is larger than ${MAX_REPOSITORY_KB / 1024} MB: publish the extension from a repository of its own`,
+      );
     if (!repo.canPush) {
       audit(c, action, 'denied', repo.fullName, { reason: 'not a maintainer' });
       throw new HttpError(
@@ -996,6 +1021,19 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
     return user;
   };
 
+  /** Counts an attempt to sign in, by address then by account; gives what forgets them after a success. */
+  const signInAttempt = (c: Context<Env>, email?: string): (() => void) => {
+    const visitor = options.visitorAddress?.(c);
+    const from = visitor && network(visitor);
+    const to = email?.trim().toLowerCase();
+    if ((from && !signInsFrom.take(from)) || (to && !signInsTo.take(to)))
+      throw new HttpError(429, 'RATE_LIMITED', 'too many attempts to sign in; try again in 15 minutes');
+    return () => {
+      if (from) signInsFrom.forget(from);
+      if (to) signInsTo.forget(to);
+    };
+  };
+
   // --- Misc ----------------------------------------------------------------
 
   app.openapi(
@@ -1027,7 +1065,10 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
           required: true,
           content: {
             'application/json': {
-              schema: z.object({ email: z.string().min(1), password: z.string().min(1) }),
+              schema: z.object({
+                email: z.string().min(1).max(320),
+                password: z.string().min(1).max(1024),
+              }),
             },
           },
         },
@@ -1039,13 +1080,15 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
         ),
         400: errors[400],
         401: errors[401],
+        429: errors[429],
       },
     }),
-    (c) => {
+    async (c) => {
       const { email, password } = c.req.valid('json');
+      const signedIn = signInAttempt(c, email);
       const row = db.prepare('SELECT * FROM users WHERE email = ?').get(email.trim()) as UserRow | undefined;
-      // Same answer whether or not the account exists.
-      if (!row || !verifyPassword(password, row.password_hash)) {
+      // Same answer, after the same time, whether or not the account exists.
+      if (!(await verifyPassword(password, row?.password_hash)) || !row) {
         void ext.auditSink.record({
           at: new Date().toISOString(),
           actor: email,
@@ -1054,6 +1097,7 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
         });
         throw new HttpError(401, 'CREDENTIALS_INVALID', 'incorrect address or password');
       }
+      signedIn();
       const t = issueToken(db, row.id, 'session', 'session');
       void ext.auditSink.record({
         at: new Date().toISOString(),
@@ -2620,10 +2664,12 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
     async (c) => {
       if (!github)
         throw new HttpError(404, 'NOT_FOUND', 'sign-in with GitHub is not configured on this server');
+      const signedIn = signInAttempt(c);
       const { code, redirectUri } = c.req.valid('json');
       const ghToken = await viaGitHub(() => github.exchangeCode(code, redirectUri));
       const profile = await viaGitHub(() => github.profile(ghToken));
       const user = upsertGitHubUser(db, profile, github.isAdmin(profile.login));
+      signedIn();
       const t = issueToken(db, user.id, 'session', 'github');
       githubTokens.set(hashToken(t.token), ghToken);
       void ext.auditSink.record({
@@ -2664,9 +2710,11 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
     async (c) => {
       if (!github)
         throw new HttpError(404, 'NOT_FOUND', 'sign-in with GitHub is not configured on this server');
+      const signedIn = signInAttempt(c);
       const { accessToken } = c.req.valid('json');
       const profile = await viaGitHub(() => github.appTokenProfile(accessToken));
       const user = upsertGitHubUser(db, profile, github.isAdmin(profile.login));
+      signedIn();
       const t = issueToken(db, user.id, 'api', 'ahub');
       githubTokens.set(hashToken(t.token), accessToken);
       void ext.auditSink.record({

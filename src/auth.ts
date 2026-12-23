@@ -1,4 +1,12 @@
-import { createHash, randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
+import {
+  createHash,
+  randomBytes,
+  scrypt,
+  scryptSync,
+  type ScryptOptions,
+  timingSafeEqual,
+} from 'node:crypto';
+import { promisify } from 'node:util';
 import type { Db, UserRow } from './db.js';
 import type { Role, User } from './extensions.js';
 
@@ -11,12 +19,22 @@ export function hashPassword(password: string): string {
   return `scrypt$${SCRYPT.N}$${SCRYPT.r}$${SCRYPT.p}$${salt.toString('base64')}$${key.toString('base64')}`;
 }
 
-export function verifyPassword(password: string, stored: string): boolean {
-  const parts = stored.split('$');
-  if (parts.length !== 6 || parts[0] !== 'scrypt') return false;
+const derive = promisify<string, Buffer, number, ScryptOptions, Buffer>(scrypt);
+const NOBODY = hashPassword(randomBytes(16).toString('base64'));
+
+/**
+ * Checks a password without holding up the other requests. An account that does not exist, or that
+ * has no password, takes as long as a wrong password: the time says nothing about who has an account.
+ */
+export async function verifyPassword(password: string, stored: string | undefined): Promise<boolean> {
+  const parts = (stored ?? '').split('$');
+  if (parts.length !== 6 || parts[0] !== 'scrypt') {
+    await verifyPassword(password, NOBODY);
+    return false;
+  }
   const [, n, r, p, salt, key] = parts as [string, string, string, string, string, string];
   const expected = Buffer.from(key, 'base64');
-  const actual = scryptSync(password, Buffer.from(salt, 'base64'), expected.length, {
+  const actual = await derive(password, Buffer.from(salt, 'base64'), expected.length, {
     N: Number(n),
     r: Number(r),
     p: Number(p),
@@ -45,6 +63,7 @@ export function issueToken(
 ): { id: number; token: string; expiresAt: string | null } {
   const token = `${kind === 'api' ? 'agk' : 'ags'}_${randomBytes(32).toString('base64url')}`;
   const expiresAt = kind === 'session' ? new Date(now.getTime() + SESSION_TTL_MS).toISOString() : null;
+  db.prepare('DELETE FROM tokens WHERE expires_at IS NOT NULL AND expires_at <= ?').run(now.toISOString());
   const info = db
     .prepare(
       'INSERT INTO tokens (user_id, token_hash, name, kind, expires_at, created_at) VALUES (?, ?, ?, ?, ?, ?)',
@@ -89,15 +108,23 @@ export const NO_PASSWORD = '!github';
 /**
  * Creates or updates the account of a GitHub user. Its address is the GitHub no-reply address,
  * so Agenteca stores no personal address. The administrator role of GitHub accounts follows the
- * configuration only: it is given to the listed logins and taken back from the others.
+ * configuration only: it is given to the listed logins and taken back from the others. A login that
+ * GitHub gave to someone else after its owner changed it gives nothing: the first account seen with an
+ * administrator login keeps it.
  */
 export function upsertGitHubUser(
   db: Db,
   profile: { id: number; login: string; name: string | null; avatarUrl: string | null },
-  admin: boolean,
+  listedAdmin: boolean,
 ): User {
   const existing = db.prepare('SELECT * FROM users WHERE github_id = ?').get(profile.id) as
     UserRow | undefined;
+  const taken = db
+    .prepare(
+      "SELECT 1 FROM users WHERE github_login = ? COLLATE NOCASE AND github_id <> ? AND role = 'admin'",
+    )
+    .get(profile.login, profile.id);
+  const admin = listedAdmin && !taken;
   const role: Role = admin ? 'admin' : existing && existing.role !== 'admin' ? existing.role : 'reader';
   if (existing) {
     db.prepare(

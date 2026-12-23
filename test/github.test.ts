@@ -21,10 +21,11 @@ function fakeGitHub(): { options: GitHubOptions; calls: string[] } {
     'gh-alice-other-app': { id: 101, login: 'alice', name: 'Alice' },
   };
   const appTokens = new Set(['gh-alice', 'gh-bob', 'gh-root', 'gh-carol']);
-  const repos: Record<string, { private?: boolean; push: Record<string, boolean> }> = {
+  const repos: Record<string, { private?: boolean; size?: number; push: Record<string, boolean> }> = {
     'acme/demo-pack': { push: { alice: true, Agenteca: true, carol: true } },
     'acme/secret': { private: true, push: { alice: true } },
     'acme/kit': { push: { alice: true, carol: true } },
+    'acme/huge': { size: 600 * 1024, push: { alice: true } },
   };
   const calls: string[] = [];
   const fakeFetch = (async (input: string | URL | Request, init?: RequestInit) => {
@@ -62,14 +63,16 @@ function fakeGitHub(): { options: GitHubOptions; calls: string[] } {
     if (url.startsWith('https://api.github.com/user/repos'))
       return json(
         200,
-        Object.entries(repos).map(([full, r]) => ({
-          full_name: full,
-          description: null,
-          private: r.private === true,
-          fork: false,
-          pushed_at: '2026-11-01T00:00:00Z',
-          permissions: { admin: false, push: r.push[me.login] === true },
-        })),
+        Object.entries(repos)
+          .filter(([, r]) => !r.size)
+          .map(([full, r]) => ({
+            full_name: full,
+            description: null,
+            private: r.private === true,
+            fork: false,
+            pushed_at: '2026-11-01T00:00:00Z',
+            permissions: { admin: false, push: r.push[me.login] === true },
+          })),
       );
     const perm =
       /^https:\/\/api\.github\.com\/repos\/([^/]+)\/([^/]+)\/collaborators\/([^/]+)\/permission$/.exec(url);
@@ -88,6 +91,7 @@ function fakeGitHub(): { options: GitHubOptions; calls: string[] } {
       return json(200, {
         full_name: `${m[1]}/${m[2]}`,
         private: r.private === true,
+        size: r.size ?? 120,
         permissions: { admin: false, push: r.push[me.login] === true },
       });
     }
@@ -118,6 +122,15 @@ async function setup(limits?: { submissionsPerDay?: number }) {
   };
   return { h, repo, gh, signIn };
 }
+
+describe('size of a repository', () => {
+  it('refuses to copy a very large repository before reading anything', async () => {
+    const { h, signIn } = await setup();
+    const { token } = (await signIn('alice')).body;
+    const res = await h.call('POST', '/api/v1/packages', { token, body: { source: 'acme/huge' } });
+    expect([res.status, res.body.error.code]).toEqual([422, 'REPOSITORY_TOO_LARGE']);
+  });
+});
 
 describe('sign-in with GitHub', () => {
   it('tells the site which sign-in methods exist', async () => {

@@ -23,7 +23,9 @@ jobs:
       - name: Workspace
         run: |
           echo '{"private": true, "workspaces": ["agenteca-core", "agenteca-server"]}' > package.json
-          npm install --no-audit --no-fund
+          # The libraries of the image; fails when the file is behind (docker/update-lock.sh).
+          cp agenteca-server/docker/package-lock.json package-lock.json
+          npm ci --no-audit --no-fund
       - name: Build agenteca-core
         run: npm run build -w agenteca-core
       - name: Lint

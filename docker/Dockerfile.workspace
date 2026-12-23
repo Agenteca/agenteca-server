@@ -8,7 +8,9 @@ COPY agenteca-core/package.json agenteca-core/tsconfig.json agenteca-core/tsconf
 COPY agenteca-core/src ./agenteca-core/src
 COPY agenteca-server/package.json agenteca-server/tsconfig.json agenteca-server/tsconfig.build.json agenteca-server/openapi.json ./agenteca-server/
 COPY agenteca-server/src ./agenteca-server/src
-RUN npm install --no-audit --no-fund \
+# The exact versions of every library, with their fingerprints (see README, « Libraries »).
+COPY agenteca-server/docker/package-lock.json ./package-lock.json
+RUN npm ci --no-audit --no-fund \
  && npm run build -w agenteca-core \
  && npm run build -w agenteca-server \
  && npm prune --omit=dev
