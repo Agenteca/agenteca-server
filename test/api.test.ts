@@ -240,6 +240,47 @@ describe('catalogue', () => {
     });
   });
 
+  it('keeps a clear name per language, serves it with the package and searches it', async () => {
+    const repo = await gitRepo({ 'SKILL.md': '---\nname: solo\ndescription: Un skill seul.\n---\nCorps\n' });
+    const h = await harness({ 'github.com/acme/solo': repo });
+    const created = await h.call('POST', '/api/v1/packages', {
+      token: h.tokens.editor,
+      body: { source: 'acme/solo' },
+    });
+    const id = created.body.package.id;
+    expect(created.body.package.title).toBeNull();
+    const url = `/api/v1/packages/${id}/titles`;
+    expect((await h.call('PUT', url, { body: { en: 'x' } })).status).toBe(401);
+    expect((await h.call('PUT', url, { token: h.tokens.editor, body: { en: 'x'.repeat(81) } })).status).toBe(
+      400,
+    );
+    const saved = await h.call('PUT', url, {
+      token: h.tokens.editor,
+      body: { en: 'Draw org charts', fr: 'Dessiner des organigrammes' },
+    });
+    expect(saved.body).toEqual({ en: 'Draw org charts', fr: 'Dessiner des organigrammes' });
+    const title = async (lang: string) =>
+      (await h.call('GET', `/api/v1/packages/${id}${lang}`)).body.title as string;
+    expect(await title('')).toBe('Draw org charts');
+    expect(await title('?lang=fr')).toBe('Dessiner des organigrammes');
+    // A language without a name of its own falls back to English.
+    expect(await title('?lang=es')).toBe('Draw org charts');
+    const found = await h.call('GET', '/api/v1/packages?q=organigramme&lang=fr');
+    expect(found.body).toMatchObject({ total: 1, partial: false });
+    expect(found.body.items[0].title).toBe('Dessiner des organigrammes');
+    const mine = await h.call('GET', '/api/v1/me/packages?lang=fr', { token: h.tokens.editor });
+    expect(mine.body.items[0].title).toBe('Dessiner des organigrammes');
+    // Half of the request only: the closest package, said as such.
+    expect((await h.call('GET', '/api/v1/packages?q=organigramme+licorne')).body).toMatchObject({
+      total: 1,
+      partial: true,
+    });
+    // `null` removes a language; the others stay.
+    await h.call('PUT', url, { token: h.tokens.editor, body: { fr: null } });
+    expect((await h.call('GET', url)).body).toEqual({ en: 'Draw org charts' });
+    expect(await title('?lang=fr')).toBe('Draw org charts');
+  });
+
   it('indexes the default branch when no tagged version holds the folder (monorepo)', async () => {
     // The tags version the command line of the repository; the skill folder came later.
     const repo = await gitRepo({ 'package.json': '{"name":"cli","version":"1.0.0"}\n' }, 'v1.0.0');

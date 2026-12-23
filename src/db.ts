@@ -227,6 +227,16 @@ export const MIGRATIONS: string[] = [
     PRIMARY KEY (package_id, locale, position)
   );
   `,
+  // 10: Clear names of a package ("Create and edit Word documents" for docx), in the languages of the site.
+  `
+  CREATE TABLE package_titles (
+    package_id INTEGER NOT NULL REFERENCES packages(id) ON DELETE CASCADE,
+    locale TEXT NOT NULL,
+    text TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (package_id, locale)
+  );
+  `,
 ];
 
 /** Opens the database (file or `:memory:`) and applies the missing migrations. */

@@ -300,6 +300,13 @@
           "name": {
             "type": "string"
           },
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Clear name of the package (\"Create and edit Word documents\" for docx) in the language asked for with `lang`, English otherwise; null when it has none."
+          },
           "source": {
             "type": "string",
             "description": "Reference that \"ahub add\" can install (OpenAPM form), pinned to the latest version when it is tagged."
@@ -424,6 +431,7 @@
           "id",
           "catalog",
           "name",
+          "title",
           "source",
           "repository",
           "description",
@@ -767,6 +775,37 @@
           }
         },
         "description": "Up to five examples of requests per language (en, fr, es, zh, hi); an empty list removes a language."
+      },
+      "PackageTitles": {
+        "type": "object",
+        "properties": {
+          "en": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 80
+          },
+          "fr": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 80
+          },
+          "es": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 80
+          },
+          "zh": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 80
+          },
+          "hi": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 80
+          }
+        },
+        "description": "Clear name per language (en, fr, es, zh, hi)."
       },
       "Quality": {
         "type": "object",
@@ -2548,7 +2587,7 @@
             "schema": {
               "type": "string",
               "maxLength": 200,
-              "description": "Words or a need in plain words (\"relire mon code\"), in any language of the site: small words are dropped, each word also stands for its synonyms, and a package is found when at least half of the words match its name, tags, descriptions or examples."
+              "description": "Words or a need in plain words (\"relire mon code\"), in any language of the site: small words are dropped, each word also stands for its synonyms, and whole words are compared with the name, titles, tags, contents, descriptions and examples of each package. When some packages match every word, the others are left out unless they match a part of it as well; at least half of the words must match."
             },
             "required": false,
             "name": "q",
@@ -2699,6 +2738,10 @@
                     },
                     "pageSize": {
                       "type": "integer"
+                    },
+                    "partial": {
+                      "type": "boolean",
+                      "description": "True when no package matches the whole request `q`: the items, if any, are only the closest."
                     }
                   },
                   "required": [
@@ -3259,6 +3302,176 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/PackageExamples"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Insufficient rights",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/packages/{id}/titles": {
+      "get": {
+        "tags": [
+          "Packages"
+        ],
+        "summary": "Clear names of a package, in every language",
+        "parameters": [
+          {
+            "schema": {
+              "type": "integer",
+              "exclusiveMinimum": 0,
+              "example": 1
+            },
+            "required": true,
+            "name": "id",
+            "in": "path"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Titles",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PackageTitles"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "Packages"
+        ],
+        "summary": "Sets the clear names of a package (maintainer or editor)",
+        "description": "What the package does, in a few words anyone understands (\"Create and edit Word documents\" for docx). It is shown before the technical name, which does not change, and it is searched. The languages left out keep theirs; `null` removes one.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "integer",
+              "exclusiveMinimum": 0,
+              "example": 1
+            },
+            "required": true,
+            "name": "id",
+            "in": "path"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "en": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "minLength": 1,
+                    "maxLength": 80
+                  },
+                  "fr": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "minLength": 1,
+                    "maxLength": 80
+                  },
+                  "es": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "minLength": 1,
+                    "maxLength": 80
+                  },
+                  "zh": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "minLength": 1,
+                    "maxLength": 80
+                  },
+                  "hi": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "minLength": 1,
+                    "maxLength": 80
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Titles saved",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PackageTitles"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
                 }
               }
             }

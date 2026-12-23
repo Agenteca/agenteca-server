@@ -58,6 +58,7 @@ const TOOL_NAMES: Record<string, string> = {
 interface ApiPackage {
   id: number;
   name: string;
+  title?: string | null;
   source: string;
   repository: string;
   description: string | null;
@@ -106,7 +107,7 @@ function card(p: ApiPackage, opts: RemoteMcpOptions): string {
     p.installs > 0 ? `↓ ${p.installs}` : '',
   ].filter(Boolean);
   return [
-    `**${p.name}** · ${meta.join(' · ')}`,
+    `**${p.name}**${p.title ? ` — ${p.title}` : ''} · ${meta.join(' · ')}`,
     p.description ?? 'No description.',
     `Install: ${installCommand(p.name, opts)}`,
     p.webUrl ? `Page: ${p.webUrl}` : '',
@@ -164,15 +165,20 @@ export function createRemoteMcp(opts: RemoteMcpOptions): McpServer {
       if (query.trim()) params.set('q', query.trim());
       if (tool) params.set('tool', tool);
       if (use) params.set('tag', use);
-      const page = await getJson<{ items: ApiPackage[]; total: number }>(`/api/v1/packages?${params}`);
+      const page = await getJson<{ items: ApiPackage[]; total: number; partial?: boolean }>(
+        `/api/v1/packages?${params}`,
+      );
       if (!page) return error('The catalog could not be read; try again later.');
       if (page.items.length === 0) return text('No package found.', { total: 0, results: [] });
       const head =
-        page.total > page.items.length ? `${page.items.length} of ${page.total} packages:\n\n` : '';
+        (page.partial ? 'No package does all of this; the closest ones:\n\n' : '') +
+        (page.total > page.items.length ? `${page.items.length} of ${page.total} packages:\n\n` : '');
       return text(head + page.items.map((p) => card(p, opts)).join('\n\n'), {
         total: page.total,
+        ...(page.partial ? { partial: true } : {}),
         results: page.items.map((p) => ({
           name: p.name,
+          ...(p.title ? { title: p.title } : {}),
           description: p.description,
           version: p.latestVersion,
           tools: p.tools,
@@ -222,6 +228,7 @@ export function createRemoteMcp(opts: RemoteMcpOptions): McpServer {
       const cmd = installCommand(pkg.name, opts, tool);
       const lines = [
         `${pkg.name}${pkg.latestVersion ? ` ${pkg.latestVersion}` : ''} — ${pkg.repository}`,
+        pkg.title ?? '',
         pkg.description ?? 'No description.',
         `Works with: ${pkg.tools.map((t) => TOOL_NAMES[t] ?? t).join(', ')} · License: ${pkg.license ?? 'not stated'}`,
         contents.length > 0 ? `Contents: ${contents.join(' · ')}` : '',

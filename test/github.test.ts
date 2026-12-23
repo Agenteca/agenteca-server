@@ -348,10 +348,11 @@ describe('packages added by their maintainers', () => {
       (await h.call('PATCH', `/api/v1/packages/${id}`, { token: h.tokens.reader, body: { tags: [] } }))
         .status,
     ).toBe(403);
+    // Featured by an administrator: the package itself did not change, nor its date.
+    const dated = (await h.call('GET', `/api/v1/packages/${id}`, { token: root })).body.updatedAt;
     expect(
-      (await h.call('PATCH', `/api/v1/packages/${id}`, { token: root, body: { featured: true } })).body
-        .featured,
-    ).toBe(true);
+      (await h.call('PATCH', `/api/v1/packages/${id}`, { token: root, body: { featured: true } })).body,
+    ).toMatchObject({ featured: true, updatedAt: dated });
     // Another maintainer of the same repository cannot take over the entry.
     const carol = (await signIn('carol')).body.token as string;
     const listed = await h.call('POST', '/api/v1/packages', {

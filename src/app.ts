@@ -4,7 +4,7 @@ import { handleMcpRequest } from './mcp.js';
 import { OPENCODE_HUB_SKILL } from './opencode-skill.js';
 import { badgeSvg, packageBadge } from './badge.js';
 import { qualityOf } from './quality.js';
-import { isFound, matchDoc, queryTerms } from './search.js';
+import { isPartial, keeper, type Match, matchDoc, parseQuery } from './search.js';
 import { createRoute, OpenAPIHono, z } from '@hono/zod-openapi';
 import type { Context } from 'hono';
 import {
@@ -193,6 +193,10 @@ const PackageSchema = z
     id: z.number().int(),
     catalog: z.string(),
     name: z.string(),
+    title: z.string().nullable().openapi({
+      description:
+        'Clear name of the package ("Create and edit Word documents" for docx) in the language asked for with `lang`, English otherwise; null when it has none.',
+    }),
     source: z.string().openapi({
       description:
         'Reference that "ahub add" can install (OpenAPM form), pinned to the latest version when it is tagged.',
@@ -660,6 +664,17 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
       mcpServers: s.mcpServers?.length ?? 0,
     };
   };
+  /** Clear names, by package: in the language asked for, English otherwise. */
+  const titlesIn = (lang: Lang, packageId?: number): Map<number, string> => {
+    const rows = db
+      .prepare(
+        `SELECT package_id, locale, text FROM package_titles
+         WHERE locale IN ('en', @lang) ${packageId === undefined ? '' : 'AND package_id = @id'}
+         ORDER BY locale = 'en' DESC`,
+      )
+      .all({ lang: lang ?? 'en', id: packageId }) as Array<{ package_id: number; text: string }>;
+    return new Map(rows.map((r) => [r.package_id, r.text]));
+  };
   type Translation = { text: string; source_hash: string };
   /** Translations of the descriptions in a language, by package. */
   const translationsIn = (lang: Lang): Map<number, Translation> => {
@@ -688,7 +703,7 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
     return { description: original, descriptionLanguage: null, originalDescription: null };
   };
   /**
-   * `stats`: ratings, installs and translations of every package, when a listing already read them.
+   * `stats`: ratings, installs, translations and titles of every package, when a listing already read them.
    * `lang`: language of the description, when the catalog has a translation.
    */
   const packageDto = (
@@ -698,6 +713,7 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
       ratings: Map<number, RatingSummary>;
       installs: Map<number, number>;
       translations?: Map<number, Translation>;
+      titles?: Map<number, string>;
     },
     lang?: Lang,
   ): PackageDto => {
@@ -707,6 +723,7 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
       id: pkg.id,
       catalog: catalogSlug,
       name: pkg.name,
+      title: (stats?.titles ?? titlesIn(lang, pkg.id)).get(pkg.id) ?? null,
       source,
       repository: pkg.source,
       ...describe(pkg, lang, stats?.translations),
@@ -1407,7 +1424,7 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
         query: z.object({
           q: z.string().max(200).optional().openapi({
             description:
-              'Words or a need in plain words ("relire mon code"), in any language of the site: small words are dropped, each word also stands for its synonyms, and a package is found when at least half of the words match its name, tags, descriptions or examples.',
+              'Words or a need in plain words ("relire mon code"), in any language of the site: small words are dropped, each word also stands for its synonyms, and whole words are compared with the name, titles, tags, contents, descriptions and examples of each package. When some packages match every word, the others are left out unless they match a part of it as well; at least half of the words must match.',
           }),
           tool: ToolSchema.optional().openapi({
             description: 'Keeps only the packages compatible with this tool.',
@@ -1454,6 +1471,10 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
             total: z.number().int(),
             page: z.number().int(),
             pageSize: z.number().int(),
+            partial: z.boolean().optional().openapi({
+              description:
+                'True when no package matches the whole request `q`: the items, if any, are only the closest.',
+            }),
           }),
           'Packages',
         ),
@@ -1482,7 +1503,8 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
         (r) => allowed(c, 'package.read', r) && (!catalog || r.slug === catalog),
       );
       const slugById = new Map(catalogs.map((r) => [r.id, r.slug]));
-      const terms = queryTerms(q ?? '');
+      const query = parseQuery(q ?? '');
+      const { terms } = query;
       // Every translation of the descriptions: a request in one language finds a package described in another.
       const translated = new Map<number, Array<{ text: string; hash: string }>>();
       if (terms.length > 0)
@@ -1501,8 +1523,29 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
           text: string;
         }>)
           examples.set(e.package_id, [...(examples.get(e.package_id) ?? []), e.text]);
-      const matches = new Map<number, ReturnType<typeof matchDoc>>();
-      const rows = (
+      // Clear names in every language, and the names of the skills, agents and commands inside.
+      const titled = new Map<number, string[]>();
+      const inside = new Map<number, string[]>();
+      if (terms.length > 0) {
+        for (const t of db.prepare('SELECT package_id, text FROM package_titles').all() as Array<{
+          package_id: number;
+          text: string;
+        }>)
+          titled.set(t.package_id, [...(titled.get(t.package_id) ?? []), t.text]);
+        for (const v of db
+          .prepare(
+            `SELECT v.package_id, v.summary FROM package_versions v JOIN packages p ON p.id = v.package_id
+             WHERE v.version = p.latest_version AND p.status = 'published' ORDER BY v.id`,
+          )
+          .all() as Array<{ package_id: number; summary: string }>) {
+          const s = JSON.parse(v.summary) as Partial<Contents>;
+          inside.set(v.package_id, [
+            ...new Set([...(s.skills ?? []).map((x) => x.name), ...(s.agents ?? []), ...(s.commands ?? [])]),
+          ]);
+        }
+      }
+      const matches = new Map<number, Match>();
+      let rows = (
         db
           .prepare("SELECT * FROM packages WHERE status = 'published' ORDER BY name, id")
           .all() as PackageRow[]
@@ -1519,24 +1562,32 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
         const m = matchDoc(
           {
             name: r.name,
+            titles: titled.get(r.id) ?? [],
             tags,
+            parts: inside.get(r.id) ?? [],
             // A stale translation (of an earlier description) is no longer searched, as it is no longer served.
             text: [
               r.custom_description ?? r.description ?? '',
               ...(translated.get(r.id) ?? [])
                 .filter((x) => x.hash === textHash(r.custom_description ?? r.description ?? ''))
                 .map((x) => x.text),
-              ...(examples.get(r.id) ?? []),
               r.source,
             ].join(' '),
+            examples: examples.get(r.id) ?? [],
           },
-          terms,
+          query,
         );
+        if (m.matched === 0) return false;
         matches.set(r.id, m);
-        return isFound(m, terms);
+        return true;
       });
-      // Relevance: how many words of the request match, and where (name, then tags, then texts).
-      const score = (r: PackageRow): number => r.featured * 2 + (matches.get(r.id)?.score ?? 0);
+      const found = [...matches.values()];
+      if (terms.length > 0) {
+        const keep = keeper(found, query);
+        rows = rows.filter((r) => keep(matches.get(r.id)!));
+      }
+      // Relevance: how many words of the request match, and where; a featured package wins a close match.
+      const score = (r: PackageRow): number => r.featured * 25 + (matches.get(r.id)?.score ?? 0);
       const ratings = ratingsByPackage(db);
       const installs = installsByPackage(db);
       const starsOf = (r: PackageRow): number => r.github_stars ?? -1;
@@ -1567,8 +1618,24 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
         rows.sort((a, b) => score(b) - score(a) || starsOf(b) - starsOf(a) || byName(a, b));
       const items = rows
         .slice((page - 1) * pageSize, page * pageSize)
-        .map((r) => packageDto(r, slugById.get(r.catalog_id)!, { ratings, installs, translations }, lang));
-      return c.json({ items, total: rows.length, page, pageSize }, 200);
+        .map((r) =>
+          packageDto(
+            r,
+            slugById.get(r.catalog_id)!,
+            { ratings, installs, translations, titles: titlesIn(lang) },
+            lang,
+          ),
+        );
+      return c.json(
+        {
+          items,
+          total: rows.length,
+          page,
+          pageSize,
+          ...(terms.length > 0 ? { partial: isPartial(found, query) } : {}),
+        },
+        200,
+      );
     },
   );
 
@@ -1828,6 +1895,92 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
         .all(pkg.id) as Array<{ locale: string; text: string }>)
         (out[r.locale] ??= []).push(r.text);
       return c.json(out, 200);
+    },
+  );
+
+  const TITLE_MAX = 80;
+  const titlesOf = (packageId: number): Record<string, string> =>
+    Object.fromEntries(
+      (
+        db
+          .prepare('SELECT locale, text FROM package_titles WHERE package_id = ? ORDER BY locale')
+          .all(packageId) as Array<{ locale: string; text: string }>
+      ).map((r) => [r.locale, r.text]),
+    );
+  const TitlesSchema = z
+    .object(
+      Object.fromEntries(
+        EXAMPLE_LANGUAGES.map((l) => [l, z.string().trim().min(1).max(TITLE_MAX).optional()]),
+      ) as Record<(typeof EXAMPLE_LANGUAGES)[number], z.ZodOptional<z.ZodString>>,
+    )
+    .openapi('PackageTitles', { description: 'Clear name per language (en, fr, es, zh, hi).' });
+
+  app.openapi(
+    createRoute({
+      method: 'get',
+      path: '/api/v1/packages/{id}/titles',
+      tags: ['Packages'],
+      summary: 'Clear names of a package, in every language',
+      request: { params: IdParam },
+      responses: { 200: json(TitlesSchema, 'Titles'), 404: errors[404] },
+    }),
+    (c) => c.json(titlesOf(readablePackage(c, c.req.valid('param').id).pkg.id), 200),
+  );
+
+  app.openapi(
+    createRoute({
+      method: 'put',
+      path: '/api/v1/packages/{id}/titles',
+      tags: ['Packages'],
+      summary: 'Sets the clear names of a package (maintainer or editor)',
+      description:
+        'What the package does, in a few words anyone understands ("Create and edit Word documents" for docx). It is shown before the technical name, which does not change, and it is searched. The languages left out keep theirs; `null` removes one.',
+      security,
+      request: {
+        params: IdParam,
+        body: {
+          required: true,
+          content: {
+            'application/json': {
+              schema: z.object(
+                Object.fromEntries(
+                  EXAMPLE_LANGUAGES.map((l) => [
+                    l,
+                    z.string().trim().min(1).max(TITLE_MAX).nullable().optional(),
+                  ]),
+                ) as Record<(typeof EXAMPLE_LANGUAGES)[number], z.ZodOptional<z.ZodNullable<z.ZodString>>>,
+              ),
+            },
+          },
+        },
+      },
+      responses: {
+        200: json(TitlesSchema, 'Titles saved'),
+        400: errors[400],
+        401: errors[401],
+        403: errors[403],
+        404: errors[404],
+      },
+    }),
+    (c) => {
+      const { pkg, catalog } = readablePackage(c, c.req.valid('param').id);
+      requireManage(c, pkg, catalog, 'package.titles');
+      const body = c.req.valid('json') as Partial<Record<string, string | null>>;
+      const now = new Date().toISOString();
+      db.transaction(() => {
+        for (const [locale, text] of Object.entries(body)) {
+          if (text === undefined) continue;
+          if (text === null)
+            db.prepare('DELETE FROM package_titles WHERE package_id = ? AND locale = ?').run(pkg.id, locale);
+          else
+            db.prepare(
+              `INSERT INTO package_titles (package_id, locale, text, updated_at) VALUES (?, ?, ?, ?)
+               ON CONFLICT (package_id, locale) DO UPDATE SET text = excluded.text, updated_at = excluded.updated_at`,
+            ).run(pkg.id, locale, text, now);
+        }
+      })();
+      audit(c, 'package.titles', 'success', pkg.name, { languages: Object.keys(body) });
+      return c.json(titlesOf(pkg.id), 200);
     },
   );
 
@@ -2591,6 +2744,7 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
         ratings: ratingsByPackage(db),
         installs: installsByPackage(db),
         translations: translationsIn(lang),
+        titles: titlesIn(lang),
       };
       return c.json(
         {
@@ -2704,8 +2858,9 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
         sets.push('featured = @featured');
         values.featured = body.featured ? 1 : 0;
       }
-      if (sets.length > 0)
-        db.prepare(`UPDATE packages SET ${sets.join(', ')}, updated_at = @now WHERE id = @id`).run(values);
+      // Being featured says nothing new about the package: its date does not move.
+      if (sets.some((x) => !x.startsWith('featured'))) sets.push('updated_at = @now');
+      if (sets.length > 0) db.prepare(`UPDATE packages SET ${sets.join(', ')} WHERE id = @id`).run(values);
       audit(c, 'package.edit', 'success', pkg.name, { fields: Object.keys(body) });
       return c.json(packageDto(packageById(pkg.id), catalog.slug), 200);
     },
