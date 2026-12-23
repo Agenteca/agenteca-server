@@ -1551,7 +1551,11 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
       },
       responses: {
         200: json(
-          z.object({ path: z.string(), marketplace: z.record(z.unknown()), skipped: z.array(z.string()) }),
+          z.object({
+            path: z.string(),
+            marketplace: z.record(z.string(), z.unknown()),
+            skipped: z.array(z.string()),
+          }),
           'Marketplace exported',
         ),
         404: errors[404],

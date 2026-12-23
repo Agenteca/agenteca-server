@@ -23,14 +23,6 @@
       }
     },
     "schemas": {
-      "Role": {
-        "type": "string",
-        "enum": [
-          "admin",
-          "editor",
-          "reader"
-        ]
-      },
       "User": {
         "type": "object",
         "properties": {
@@ -71,6 +63,14 @@
           "login",
           "name",
           "avatarUrl"
+        ]
+      },
+      "Role": {
+        "type": "string",
+        "enum": [
+          "admin",
+          "editor",
+          "reader"
         ]
       },
       "Error": {
@@ -172,121 +172,6 @@
           "copilot",
           "cursor"
         ]
-      },
-      "Tool": {
-        "type": "string",
-        "enum": [
-          "claude",
-          "codex",
-          "copilot",
-          "cursor",
-          "opencode",
-          "antigravity",
-          "codebuddy",
-          "deepseek",
-          "gemini",
-          "junie",
-          "kimi",
-          "mistral",
-          "qoder",
-          "qwen",
-          "trae",
-          "zcode"
-        ]
-      },
-      "PackageStatus": {
-        "type": "string",
-        "enum": [
-          "published",
-          "pending",
-          "blocked",
-          "removed"
-        ],
-        "description": "`published`: visible to everyone. `pending`: waiting for a validation. `blocked`: no version passes the security scan. `removed`: taken down by a moderator. Only maintainers and editors see the last three."
-      },
-      "ContentCounts": {
-        "type": "object",
-        "properties": {
-          "skills": {
-            "type": "integer"
-          },
-          "agents": {
-            "type": "integer"
-          },
-          "commands": {
-            "type": "integer"
-          },
-          "instructions": {
-            "type": "integer"
-          },
-          "hooks": {
-            "type": "integer"
-          },
-          "mcpServers": {
-            "type": "integer"
-          }
-        },
-        "required": [
-          "skills",
-          "agents",
-          "commands",
-          "instructions",
-          "hooks",
-          "mcpServers"
-        ],
-        "description": "What the latest version contains."
-      },
-      "Owner": {
-        "type": [
-          "object",
-          "null"
-        ],
-        "properties": {
-          "login": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "name": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "avatarUrl": {
-            "type": [
-              "string",
-              "null"
-            ]
-          }
-        },
-        "required": [
-          "login",
-          "name",
-          "avatarUrl"
-        ],
-        "description": "Account that added the package."
-      },
-      "Rating": {
-        "type": "object",
-        "properties": {
-          "average": {
-            "type": [
-              "number",
-              "null"
-            ],
-            "description": "Mean of the visible ratings (1 to 5), one decimal."
-          },
-          "count": {
-            "type": "integer"
-          }
-        },
-        "required": [
-          "average",
-          "count"
-        ],
-        "description": "Ratings left by Agenteca accounts."
       },
       "Package": {
         "type": "object",
@@ -461,41 +346,120 @@
           "updatedAt"
         ]
       },
-      "Finding": {
+      "Tool": {
+        "type": "string",
+        "enum": [
+          "claude",
+          "codex",
+          "copilot",
+          "cursor",
+          "opencode",
+          "antigravity",
+          "codebuddy",
+          "deepseek",
+          "gemini",
+          "junie",
+          "kimi",
+          "mistral",
+          "qoder",
+          "qwen",
+          "trae",
+          "zcode"
+        ]
+      },
+      "PackageStatus": {
+        "type": "string",
+        "enum": [
+          "published",
+          "pending",
+          "blocked",
+          "removed"
+        ],
+        "description": "`published`: visible to everyone. `pending`: waiting for a validation. `blocked`: no version passes the security scan. `removed`: taken down by a moderator. Only maintainers and editors see the last three."
+      },
+      "ContentCounts": {
         "type": "object",
         "properties": {
-          "ruleId": {
-            "type": "string"
-          },
-          "severity": {
-            "type": "string",
-            "enum": [
-              "critical",
-              "warning",
-              "info"
-            ]
-          },
-          "path": {
-            "type": "string"
-          },
-          "line": {
+          "skills": {
             "type": "integer"
           },
-          "column": {
+          "agents": {
             "type": "integer"
           },
-          "message": {
-            "type": "string"
+          "commands": {
+            "type": "integer"
+          },
+          "instructions": {
+            "type": "integer"
+          },
+          "hooks": {
+            "type": "integer"
+          },
+          "mcpServers": {
+            "type": "integer"
           }
         },
         "required": [
-          "ruleId",
-          "severity",
-          "path",
-          "line",
-          "column",
-          "message"
-        ]
+          "skills",
+          "agents",
+          "commands",
+          "instructions",
+          "hooks",
+          "mcpServers"
+        ],
+        "description": "What the latest version contains."
+      },
+      "Owner": {
+        "type": [
+          "object",
+          "null"
+        ],
+        "properties": {
+          "login": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "avatarUrl": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "login",
+          "name",
+          "avatarUrl"
+        ],
+        "description": "Account that added the package."
+      },
+      "Rating": {
+        "type": "object",
+        "properties": {
+          "average": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "description": "Mean of the visible ratings (1 to 5), one decimal."
+          },
+          "count": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "average",
+          "count"
+        ],
+        "description": "Ratings left by Agenteca accounts."
       },
       "Preview": {
         "type": "object",
@@ -728,6 +692,42 @@
           "findings",
           "contents",
           "skipped"
+        ]
+      },
+      "Finding": {
+        "type": "object",
+        "properties": {
+          "ruleId": {
+            "type": "string"
+          },
+          "severity": {
+            "type": "string",
+            "enum": [
+              "critical",
+              "warning",
+              "info"
+            ]
+          },
+          "path": {
+            "type": "string"
+          },
+          "line": {
+            "type": "integer"
+          },
+          "column": {
+            "type": "integer"
+          },
+          "message": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "ruleId",
+          "severity",
+          "path",
+          "line",
+          "column",
+          "message"
         ]
       },
       "PackageExamples": {
@@ -1174,63 +1174,6 @@
           "packages"
         ]
       },
-      "Review": {
-        "type": [
-          "object",
-          "null"
-        ],
-        "properties": {
-          "id": {
-            "type": "integer"
-          },
-          "rating": {
-            "type": "integer",
-            "minimum": 1,
-            "maximum": 5
-          },
-          "body": {
-            "type": "string"
-          },
-          "version": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "Version of the package when the review was written."
-          },
-          "author": {
-            "allOf": [
-              {
-                "$ref": "#/components/schemas/Owner"
-              },
-              {
-                "type": "object"
-              }
-            ]
-          },
-          "hidden": {
-            "type": "boolean",
-            "description": "Hidden by a moderator: only its author and the moderators see it."
-          },
-          "createdAt": {
-            "type": "string"
-          },
-          "updatedAt": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "id",
-          "rating",
-          "body",
-          "version",
-          "author",
-          "hidden",
-          "createdAt",
-          "updatedAt"
-        ],
-        "description": "The review reported, when the report is about a review."
-      },
       "Report": {
         "type": "object",
         "properties": {
@@ -1301,6 +1244,127 @@
           "status",
           "reporter",
           "createdAt"
+        ]
+      },
+      "Review": {
+        "type": [
+          "object",
+          "null"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer"
+          },
+          "rating": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 5
+          },
+          "body": {
+            "type": "string"
+          },
+          "version": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Version of the package when the review was written."
+          },
+          "author": {
+            "$ref": "#/components/schemas/Owner"
+          },
+          "hidden": {
+            "type": "boolean",
+            "description": "Hidden by a moderator: only its author and the moderators see it."
+          },
+          "createdAt": {
+            "type": "string"
+          },
+          "updatedAt": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "rating",
+          "body",
+          "version",
+          "author",
+          "hidden",
+          "createdAt",
+          "updatedAt"
+        ],
+        "description": "The review reported, when the report is about a review."
+      },
+      "Collection": {
+        "type": "object",
+        "properties": {
+          "slug": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string",
+            "description": "Title in English."
+          },
+          "description": {
+            "type": "string"
+          },
+          "translations": {
+            "$ref": "#/components/schemas/CollectionTranslations"
+          },
+          "icon": {
+            "type": "string",
+            "enum": [
+              "code",
+              "pen",
+              "chart",
+              "megaphone",
+              "scale",
+              "school",
+              "briefcase",
+              "palette",
+              "shield",
+              "support",
+              "search",
+              "sparkles"
+            ]
+          },
+          "position": {
+            "type": "integer"
+          },
+          "packageCount": {
+            "type": "integer",
+            "description": "Published packages of the collection you can read."
+          },
+          "preview": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "integer"
+                },
+                "name": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "name"
+              ]
+            },
+            "description": "The first packages of the collection."
+          }
+        },
+        "required": [
+          "slug",
+          "title",
+          "description",
+          "translations",
+          "icon",
+          "position",
+          "packageCount",
+          "preview"
         ]
       },
       "CollectionTranslations": {
@@ -1380,77 +1444,6 @@
           }
         },
         "description": "Title and description in the other languages of the site."
-      },
-      "Collection": {
-        "type": "object",
-        "properties": {
-          "slug": {
-            "type": "string"
-          },
-          "title": {
-            "type": "string",
-            "description": "Title in English."
-          },
-          "description": {
-            "type": "string"
-          },
-          "translations": {
-            "$ref": "#/components/schemas/CollectionTranslations"
-          },
-          "icon": {
-            "type": "string",
-            "enum": [
-              "code",
-              "pen",
-              "chart",
-              "megaphone",
-              "scale",
-              "school",
-              "briefcase",
-              "palette",
-              "shield",
-              "support",
-              "search",
-              "sparkles"
-            ]
-          },
-          "position": {
-            "type": "integer"
-          },
-          "packageCount": {
-            "type": "integer",
-            "description": "Published packages of the collection you can read."
-          },
-          "preview": {
-            "type": "array",
-            "items": {
-              "type": "object",
-              "properties": {
-                "id": {
-                  "type": "integer"
-                },
-                "name": {
-                  "type": "string"
-                }
-              },
-              "required": [
-                "id",
-                "name"
-              ]
-            },
-            "description": "The first packages of the collection."
-          }
-        },
-        "required": [
-          "slug",
-          "title",
-          "description",
-          "translations",
-          "icon",
-          "position",
-          "packageCount",
-          "preview"
-        ]
       },
       "CollectionDetail": {
         "allOf": [
@@ -1727,6 +1720,7 @@
               "description": "Also delete the packages this account added."
             },
             "required": false,
+            "description": "Also delete the packages this account added.",
             "name": "deletePackages",
             "in": "query"
           }
@@ -2546,6 +2540,7 @@
               "description": "Also includes the packages that are not native plugins."
             },
             "required": false,
+            "description": "Also includes the packages that are not native plugins.",
             "name": "all",
             "in": "query"
           }
@@ -2608,6 +2603,7 @@
               "description": "Words or a need in plain words (\"relire mon code\"), in any language of the site: small words are dropped, each word also stands for its synonyms, and whole words are compared with the name, titles, tags, contents, descriptions and examples of each package. When some packages match every word, the others are left out unless they match a part of it as well; at least half of the words must match."
             },
             "required": false,
+            "description": "Words or a need in plain words (\"relire mon code\"), in any language of the site: small words are dropped, each word also stands for its synonyms, and whole words are compared with the name, titles, tags, contents, descriptions and examples of each package. When some packages match every word, the others are left out unless they match a part of it as well; at least half of the words must match.",
             "name": "q",
             "in": "query"
           },
@@ -2623,6 +2619,7 @@
               ]
             },
             "required": false,
+            "description": "Keeps only the packages compatible with this tool.",
             "name": "tool",
             "in": "query"
           },
@@ -2641,6 +2638,7 @@
               "description": "Keeps only the packages whose GitHub repository belongs to this account or organisation (letter case ignored)."
             },
             "required": false,
+            "description": "Keeps only the packages whose GitHub repository belongs to this account or organisation (letter case ignored).",
             "name": "author",
             "in": "query"
           },
@@ -2651,6 +2649,7 @@
               "description": "Keeps only the packages with this tag."
             },
             "required": false,
+            "description": "Keeps only the packages with this tag.",
             "name": "tag",
             "in": "query"
           },
@@ -2664,6 +2663,7 @@
               "description": "Only the featured packages."
             },
             "required": false,
+            "description": "Only the featured packages.",
             "name": "featured",
             "in": "query"
           },
@@ -2674,6 +2674,7 @@
               "description": "Keeps only the packages of this collection."
             },
             "required": false,
+            "description": "Keeps only the packages of this collection.",
             "name": "collection",
             "in": "query"
           },
@@ -2693,6 +2694,7 @@
               "description": "`relevance`: best matches first when searching, the order of the collection or featured packages first otherwise. `stars`: most GitHub stars. `rating`: best rated (a mean based on few ratings counts less). `trending`: stars gained, recent reviews and installs over the last week. `installs`: most installed."
             },
             "required": false,
+            "description": "`relevance`: best matches first when searching, the order of the collection or featured packages first otherwise. `stars`: most GitHub stars. `rating`: best rated (a mean based on few ratings counts less). `trending`: stars gained, recent reviews and installs over the last week. `installs`: most installed.",
             "name": "sort",
             "in": "query"
           },
@@ -2730,6 +2732,7 @@
               "description": "Language of the descriptions, when the catalog has a translation."
             },
             "required": false,
+            "description": "Language of the descriptions, when the catalog has a translation.",
             "name": "lang",
             "in": "query"
           }
@@ -3016,6 +3019,7 @@
               "description": "Language of the descriptions, when the catalog has a translation."
             },
             "required": false,
+            "description": "Language of the descriptions, when the catalog has a translation.",
             "name": "lang",
             "in": "query"
           }
@@ -4333,6 +4337,7 @@
               "example": ".apm/skills/hello/SKILL.md"
             },
             "required": true,
+            "description": "Path of the file in the package.",
             "name": "path",
             "in": "query"
           }
@@ -4910,6 +4915,7 @@
               "description": "Language of the descriptions, when the catalog has a translation."
             },
             "required": false,
+            "description": "Language of the descriptions, when the catalog has a translation.",
             "name": "lang",
             "in": "query"
           }
@@ -5516,14 +5522,7 @@
                     "items": {
                       "type": "array",
                       "items": {
-                        "allOf": [
-                          {
-                            "$ref": "#/components/schemas/Review"
-                          },
-                          {
-                            "type": "object"
-                          }
-                        ]
+                        "$ref": "#/components/schemas/Review"
                       }
                     },
                     "total": {
@@ -5626,14 +5625,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "allOf": [
-                    {
-                      "$ref": "#/components/schemas/Review"
-                    },
-                    {
-                      "type": "object"
-                    }
-                  ]
+                  "$ref": "#/components/schemas/Review"
                 }
               }
             }
@@ -5931,14 +5923,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "allOf": [
-                    {
-                      "$ref": "#/components/schemas/Review"
-                    },
-                    {
-                      "type": "object"
-                    }
-                  ]
+                  "$ref": "#/components/schemas/Review"
                 }
               }
             }
@@ -6180,14 +6165,7 @@
                     "default": ""
                   },
                   "translations": {
-                    "allOf": [
-                      {
-                        "$ref": "#/components/schemas/CollectionTranslations"
-                      },
-                      {
-                        "default": {}
-                      }
-                    ]
+                    "$ref": "#/components/schemas/CollectionTranslations"
                   },
                   "icon": {
                     "type": "string",

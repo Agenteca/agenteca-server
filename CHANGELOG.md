@@ -16,6 +16,7 @@ This project follows [Semantic Versioning](https://semver.org/) and the
 
 ### Security
 
+- zod 4: earlier versions can exhaust the memory while they check a large list. The rules of the API and of the MCP server are the same; the wording of the `VALIDATION` messages and of the MCP input errors changes a little.
 - Sign-in: ten attempts in fifteen minutes from one address and twenty for one account, then 429. A password is checked without holding up the other requests, and an unknown account takes as long as a wrong password. Expired sessions are erased.
 - A request larger than 32 KB without an account, or 256 KB with one, is refused (413 `BODY_TOO_LARGE`): checking a long list held up the whole server.
 - Repositories larger than 500 MB, and versions whose content is larger than 400 MB or 30,000 files, are refused (`REPOSITORY_TOO_LARGE`); two repositories are read at the same time at most, none when less than 2 GB are left on the disk, and a repository that stops sending is given up after a minute. Any GitHub account could fill the disk or the memory of the server.
