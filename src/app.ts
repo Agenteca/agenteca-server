@@ -268,7 +268,9 @@ const PackageSchema = z
     }),
     webUrl: z.string().optional().openapi({ description: 'Page of the package on the web site.' }),
     createdAt: z.string(),
-    updatedAt: z.string(),
+    updatedAt: z
+      .string()
+      .openapi({ description: 'When its author last changed it, or a maintainer its entry in the catalog.' }),
   })
   .openapi('Package');
 const QualitySchema = z

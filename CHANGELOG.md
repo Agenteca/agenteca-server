@@ -26,6 +26,7 @@ This project follows [Semantic Versioning](https://semver.org/) and the
 
 ### Fixed
 
+- `updatedAt` of a package is the date of the last commit that changed it, its folder only in a repository that holds others. It was the time of the last reading: every package looked updated a few hours ago, and the sort by date said nothing.
 - Two people adding the same repository at the same moment: one of them got an error, both readings making the same copy on the disk. They now follow one another.
 
 ### Added

@@ -313,7 +313,8 @@
             "type": "string"
           },
           "updatedAt": {
-            "type": "string"
+            "type": "string",
+            "description": "When its author last changed it, or a maintainer its entry in the catalog."
           }
         },
         "required": [

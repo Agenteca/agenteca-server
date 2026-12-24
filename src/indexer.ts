@@ -61,6 +61,8 @@ export interface Inspection {
   /** Index in `versions` of the most recent version that the scan does not block. */
   latestClean: number | undefined;
   hasTags: boolean;
+  /** When its author last changed the package, in the version offered; `null` when git does not say. */
+  changedAt: string | null;
   skipped: Array<{ ref: string; reason: string }>;
 }
 
@@ -182,6 +184,35 @@ async function readLicense(
       if (names.length > 0) return null;
     }
     return null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Date of the last commit that changed the package: its folder only, in a repository that holds
+ * others. A date in the future (the clock of the author) is not believed.
+ */
+async function lastChange(
+  ref: DepRef,
+  ctx: ProjectContext,
+  commit: string | undefined,
+): Promise<string | null> {
+  if (!commit) return null;
+  try {
+    const dir = await ensureMirror(repoLocation(ref, ctx.git), ctx.git, false);
+    const folder = ref.virtualPath?.replace(/\/+$/, '');
+    const out = await git([
+      '--git-dir',
+      dir,
+      'log',
+      '-1',
+      '--format=%cI',
+      commit,
+      ...(folder ? ['--', folder] : []),
+    ]);
+    const date = new Date(out.trim());
+    return Number.isNaN(date.getTime()) || date.getTime() > Date.now() ? null : date.toISOString();
   } catch {
     return null;
   }
@@ -365,6 +396,7 @@ async function readSource(source: string, opts: IndexerOptions): Promise<Inspect
     versions,
     latestClean: clean === -1 ? undefined : clean,
     hasTags: fromTags,
+    changedAt: await lastChange(ref, ctx, versions[clean === -1 ? 0 : clean]!.info.commit),
     skipped,
   };
 }
@@ -433,6 +465,8 @@ export function writeIndex(
       status,
       status_reason: reason,
       now,
+      // Not the time of this reading, which comes back every few hours whether anything changed or not.
+      changed: insp.changedAt ?? existing?.updated_at ?? now,
     };
     let packageId: number;
     if (existing) {
@@ -440,7 +474,7 @@ export function writeIndex(
       db.prepare(
         `UPDATE packages SET description=@description, license=@license, tools=@tools, declared_tools=@declared_tools, tags=@tags,
          native_plugin=@native_plugin, latest_version=@latest_version, latest_ref=@latest_ref, status=@status,
-         status_reason=@status_reason, refreshed_at=@now, updated_at=@now WHERE id=@id`,
+         status_reason=@status_reason, refreshed_at=@now, updated_at=@changed WHERE id=@id`,
       ).run({ ...values, id: packageId });
     } else {
       const info = db
@@ -448,7 +482,7 @@ export function writeIndex(
           `INSERT INTO packages (catalog_id, name, source, description, license, tools, declared_tools, tags, native_plugin,
            latest_version, latest_ref, status, status_reason, owner_user_id, refreshed_at, created_at, updated_at)
            VALUES (@catalog_id, @name, @source, @description, @license, @tools, @declared_tools, @tags, @native_plugin,
-           @latest_version, @latest_ref, @status, @status_reason, @owner, @now, @now, @now)`,
+           @latest_version, @latest_ref, @status, @status_reason, @owner, @now, @now, @changed)`,
         )
         .run({ ...values, catalog_id: catalogId, name, owner: overrides.ownerUserId ?? null });
       packageId = Number(info.lastInsertRowid);
