@@ -1,3 +1,4 @@
+import { Script } from 'node:vm';
 import { afterAll, describe, expect, it } from 'vitest';
 import { AHUB_VERSION } from '@agenteca/core';
 import { cleanupTmp, demoPackage, gitRepo, harness } from './helpers.js';
@@ -40,7 +41,12 @@ describe('remote MCP server (/mcp)', () => {
       name: string;
       annotations: { readOnlyHint: boolean };
     }>;
-    expect(tools.map((t) => t.name).sort()).toEqual(['catalog_search', 'catalog_uses', 'package_info']);
+    expect(tools.map((t) => t.name).sort()).toEqual([
+      'catalog_packs',
+      'catalog_search',
+      'catalog_uses',
+      'package_info',
+    ]);
     expect(tools.every((t) => t.annotations.readOnlyHint)).toBe(true);
   });
 
@@ -93,6 +99,67 @@ describe('remote MCP server (/mcp)', () => {
     expect(missing.isError).toBe(true);
     const uses = (await rpc('tools/call', { name: 'catalog_uses', arguments: {} })).result;
     expect(uses.content[0].text).toContain('code-review (1)');
+  });
+});
+
+describe('packs in the conversation (MCP Apps)', () => {
+  const withPack = async () => {
+    const { h, rpc } = await setup();
+    await h.call('PUT', '/api/v1/collections/writing', {
+      token: h.tokens.admin,
+      body: {
+        title: 'Writing',
+        description: 'Write better.',
+        translations: { fr: { title: 'Écriture', description: 'Écrire mieux.' } },
+        icon: 'pen',
+        packages: [1],
+      },
+    });
+    const packs = async (args: unknown) =>
+      (await rpc('tools/call', { name: 'catalog_packs', arguments: args })).result;
+    return { rpc, packs };
+  };
+
+  it('links its tool to a page of its own, which asks for no network access', async () => {
+    const { rpc } = await setup();
+    const { tools } = (await rpc('tools/list')).result;
+    const linked = tools.filter((t: { _meta?: { ui?: unknown } }) => t._meta?.ui);
+    expect(linked.map((t: { name: string }) => t.name)).toEqual(['catalog_packs']);
+    const uri = linked[0]._meta.ui.resourceUri as string;
+    expect((await rpc('resources/list')).result.resources).toEqual([
+      expect.objectContaining({ uri, mimeType: 'text/html;profile=mcp-app' }),
+    ]);
+    const [page] = (await rpc('resources/read', { uri })).result.contents;
+    expect(page).toMatchObject({ uri, mimeType: 'text/html;profile=mcp-app' });
+    expect(page._meta.ui.csp).toBeUndefined();
+    const html = page.text as string;
+    expect(html).not.toMatch(/innerHTML|<(script|link|img)[^>]+(src|href)=/);
+    const script = /<script>\n([\s\S]+)<\/script>/.exec(html)![1]!;
+    expect(() => new Script(script)).not.toThrow();
+  });
+
+  it('lists the packs, then gives the extensions of one with the command that installs them all', async () => {
+    const { packs } = await withPack();
+    const all = await packs({ language: 'fr' });
+    expect(all.structuredContent).toMatchObject({
+      site: 'https://agenteca.org',
+      language: 'fr',
+      packs: [{ slug: 'writing', title: 'Écriture', description: 'Écrire mieux.', icon: 'pen', count: 1 }],
+    });
+    const one = await packs({ pack: 'writing' });
+    expect(one.structuredContent.pack).toMatchObject({
+      title: 'Writing',
+      installCommand: 'ahub add demo-pack@agenteca',
+    });
+    expect(one.structuredContent.packages).toEqual([
+      expect.objectContaining({ id: 1, name: 'demo-pack', author: 'acme', scan: 'clean' }),
+    ]);
+    // Without the page, the text says as much.
+    expect(one.content[0].text).toContain('ahub add demo-pack@agenteca');
+    expect(one.content[0].text).toContain('https://agenteca.org/collections/writing');
+    const none = await packs({ pack: 'cooking' });
+    expect(none.isError).toBe(true);
+    expect(none.content[0].text).toContain('writing');
   });
 });
 

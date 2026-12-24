@@ -442,6 +442,7 @@ const CollectionSchema = z
     preview: z
       .array(z.object({ id: z.number().int(), name: z.string() }))
       .openapi({ description: 'The first packages of the collection.' }),
+    webUrl: z.string().optional().openapi({ description: 'Page of the collection on the web site.' }),
   })
   .openapi('Collection');
 const CollectionSlugParam = z.object({
@@ -3529,6 +3530,7 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
       position: row.position,
       packageCount: packages.length,
       preview: packages.slice(0, 4),
+      ...(webUrl ? { webUrl: `${webUrl}/collections/${row.slug}` } : {}),
       packages,
     };
   };
@@ -3746,6 +3748,7 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
       api: async (path) => app.request(path),
       serverVersion: API_VERSION,
       cliVersion: AHUB_VERSION,
+      ...(webUrl ? { siteUrl: webUrl } : {}),
     }),
   );
   // OpenCode HTTP skill catalog: `"skills": ["https://<site>/opencode/skills/"]` in opencode.json

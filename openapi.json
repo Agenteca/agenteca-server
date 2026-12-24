@@ -1354,6 +1354,10 @@
               ]
             },
             "description": "The first packages of the collection."
+          },
+          "webUrl": {
+            "type": "string",
+            "description": "Page of the collection on the web site."
           }
         },
         "required": [

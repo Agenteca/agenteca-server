@@ -1,5 +1,6 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js';
+import { readFileSync } from 'node:fs';
 import { z } from 'zod';
 
 /**
@@ -14,9 +15,23 @@ export interface RemoteMcpOptions {
   serverVersion: string;
   /** Version of `@agenteca/cli` the install commands pin. */
   cliVersion: string;
+  /** Public address of the site: its pages. */
+  siteUrl?: string;
   /** Name of the catalog as `ahub` knows it: `name@registry`. */
   registry?: string;
 }
+
+/**
+ * The packs as a page in the conversation, for the assistants that show MCP Apps (extension
+ * io.modelcontextprotocol/ui). The others ignore it and show the text of the tool.
+ */
+export const PACKS_APP_URI = 'ui://agenteca/packs.html';
+export const MCP_APP_MIME_TYPE = 'text/html;profile=mcp-app';
+let packsApp: string | undefined;
+const packsAppHtml = (): string =>
+  (packsApp ??= readFileSync(new URL('../app/packs.html', import.meta.url), 'utf8'));
+
+const LANGUAGES = ['en', 'fr', 'es', 'zh', 'hi'] as const;
 
 const TOOLS = [
   'claude',
@@ -36,7 +51,7 @@ const TOOLS = [
   'trae',
   'zcode',
 ] as const;
-const TOOL_NAMES: Record<string, string> = {
+export const TOOL_NAMES: Record<string, string> = {
   claude: 'Claude Code',
   codex: 'Codex',
   copilot: 'GitHub Copilot',
@@ -71,6 +86,15 @@ interface ApiPackage {
   rating: { average: number | null; count: number };
   installs: number;
   webUrl?: string;
+}
+
+interface ApiCollection {
+  slug: string;
+  title: string;
+  description: string;
+  translations: Partial<Record<string, { title: string; description?: string }>>;
+  icon: string;
+  packageCount: number;
 }
 
 interface ApiVersion {
@@ -294,6 +318,100 @@ export function createRemoteMcp(opts: RemoteMcpOptions): McpServer {
       if (!tags) return error('The catalog could not be read; try again later.');
       return text(tags.items.map((t) => `${t.tag} (${t.count})`).join('\n') || 'No use yet.', {
         uses: tags.items,
+      });
+    },
+  );
+
+  server.registerResource(
+    'agenteca-packs',
+    PACKS_APP_URI,
+    {
+      title: 'Agenteca packs',
+      description: 'The packs of the catalog by profession: choose the extensions, install them together.',
+      mimeType: MCP_APP_MIME_TYPE,
+    },
+    (uri) => ({
+      contents: [
+        {
+          uri: uri.href,
+          mimeType: MCP_APP_MIME_TYPE,
+          text: packsAppHtml(),
+          // No network access asked for: everything goes through the tool below.
+          _meta: { ui: { prefersBorder: true } },
+        },
+      ],
+    }),
+  );
+
+  server.registerTool(
+    'catalog_packs',
+    {
+      title: 'Show the packs by profession',
+      description:
+        'Shows the ready-made packs of the catalog, one per profession (marketing, human resources, legal, finance, sales, design, development…), or the extensions of one pack, with the command that installs them all. Use it when the user wants extensions for their job or a whole set rather than one precise package. In the assistants that show MCP Apps the user sees an interactive view of the answer: do not repeat the list, just say in one sentence what to do next.',
+      inputSchema: {
+        pack: z
+          .string()
+          .max(63)
+          .optional()
+          .describe('Pack to open, by its slug (for example "marketing"). Absent: the list of the packs.'),
+        language: z
+          .enum(LANGUAGES)
+          .default('en')
+          .describe('Language of the user, for the titles and descriptions.'),
+      },
+      annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true },
+      _meta: { ui: { resourceUri: PACKS_APP_URI } },
+    },
+    async ({ pack, language }) => {
+      const site = (opts.siteUrl ?? 'https://agenteca.org').replace(/\/+$/, '');
+      const collections = await getJson<{ items: ApiCollection[] }>('/api/v1/collections');
+      if (!collections) return error('The catalog could not be read; try again later.');
+      const packs = collections.items
+        .filter((p) => p.packageCount > 0)
+        .map((p) => ({
+          slug: p.slug,
+          title: p.translations[language]?.title ?? p.title,
+          description: p.translations[language]?.description ?? p.description,
+          icon: p.icon,
+          count: p.packageCount,
+          url: `${site}/collections/${p.slug}`,
+        }));
+      if (!pack)
+        return text(
+          packs
+            .map((p) => `**${p.title}** (${p.slug}) · ${p.count} · ${p.description}\nPage: ${p.url}`)
+            .join('\n\n') || 'No pack yet.',
+          { site, language, packs },
+        );
+      const found = packs.find((p) => p.slug === pack.trim().toLowerCase());
+      if (!found) return error(`No pack "${pack}". The packs: ${packs.map((p) => p.slug).join(', ')}.`);
+      const page = await getJson<{ items: ApiPackage[] }>(
+        `/api/v1/packages?${new URLSearchParams({ collection: found.slug, lang: language, pageSize: '30' })}`,
+      );
+      if (!page) return error('The catalog could not be read; try again later.');
+      const command = `ahub add ${page.items.map((p) => `${p.name}@${opts.registry ?? 'agenteca'}`).join(' ')}`;
+      const lines = [
+        `**${found.title}** · ${found.description}`,
+        ...page.items.map((p) => card(p, opts)),
+        INSTALL_STEPS(command, opts.cliVersion),
+        `With the Agenteca app, or to keep only some of them: ${found.url}`,
+      ];
+      return text(lines.join('\n\n'), {
+        site,
+        language,
+        pack: { ...found, installCommand: command },
+        packages: page.items.map((p) => ({
+          id: p.id,
+          name: p.name,
+          title: p.title ?? null,
+          description: p.description,
+          author: /^[^/.]+(?=\/)/.exec(p.repository)?.[0] ?? null,
+          scan: p.scan,
+          license: p.license,
+          installCommand: installCommand(p.name, opts),
+          ...(p.webUrl ? { webUrl: p.webUrl } : {}),
+        })),
       });
     },
   );

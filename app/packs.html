@@ -1,0 +1,280 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Agenteca</title>
+<!--
+  The packs of the catalog as an MCP App (extension io.modelcontextprotocol/ui, protocol 2026-01-26):
+  Claude, ChatGPT and the others show this page in the conversation, in a frame of its own. It talks
+  to the assistant with JSON-RPC over postMessage: it receives the answer of the tool that opened it,
+  and calls the same tool to go from one pack to another. It asks for nothing on the network, and
+  nothing from an extension is ever written as HTML: every text goes through textContent.
+-->
+<style>
+:root {
+  --bg: var(--color-background-primary, #ffffff);
+  --surface: var(--color-background-secondary, #f5f6fb);
+  --text: var(--color-text-primary, #0e1020);
+  --muted: var(--color-text-secondary, #555a70);
+  --line: var(--color-border-primary, #dfe1ec);
+  --accent: #5646ff; --accent-text: #ffffff; --accent-soft: #eeecff; --warn: #8a4b00;
+  --sans: var(--font-sans, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif);
+  --mono: var(--font-mono, ui-monospace, "SF Mono", Menlo, Consolas, monospace);
+  color-scheme: light;
+}
+:root[data-theme="dark"] {
+  --bg: var(--color-background-primary, #131526);
+  --surface: var(--color-background-secondary, #1c1f36);
+  --text: var(--color-text-primary, #eceeff);
+  --muted: var(--color-text-secondary, #a7abc8);
+  --line: var(--color-border-primary, #2c3050);
+  --accent: #9a91ff; --accent-text: #0b0c14; --accent-soft: rgba(154, 145, 255, .18); --warn: #f0b35a;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.5 var(--sans); }
+button, input { font: inherit; color: inherit; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+#app { padding: 16px; }
+h1, h2, p, ul { margin: 0; padding: 0; }
+ul { list-style: none; }
+h1 { font-size: 18px; line-height: 1.3; }
+.muted { color: var(--muted); }
+.head { display: flex; gap: 12px; align-items: center; margin-bottom: 14px; }
+.head p { color: var(--muted); font-size: 13px; }
+.icon { flex: none; width: 40px; height: 40px; border-radius: 11px; display: grid; place-items: center; background: var(--accent-soft); color: var(--accent); }
+.icon svg { width: 20px; height: 20px; }
+.mark svg { display: block; width: 40px; height: 40px; }
+.packs { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 8px; }
+.pack { width: 100%; height: 100%; display: flex; gap: 12px; align-items: center; padding: 11px 12px; border: 1px solid var(--line); border-radius: 14px; background: none; text-align: left; cursor: pointer; }
+.pack:hover { border-color: var(--accent); }
+.pack b { display: block; line-height: 1.3; }
+.pack span.count { color: var(--muted); font-size: 12.5px; }
+.back { padding: 4px 0; margin-bottom: 8px; border: 0; background: none; color: var(--accent); font-weight: 600; cursor: pointer; }
+.items { border-top: 1px solid var(--line); }
+.items li { border-bottom: 1px solid var(--line); }
+.item { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 2px 12px; align-items: start; padding: 11px 0; }
+.item input { width: 18px; height: 18px; margin: 2px 0 0; accent-color: var(--accent); }
+.item label { cursor: pointer; min-width: 0; }
+.item b { display: block; overflow-wrap: anywhere; line-height: 1.35; }
+.item .by { display: block; color: var(--muted); font-size: 12px; }
+.item .desc { color: var(--muted); font-size: 13px; margin-top: 3px; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; }
+.item .check { color: var(--warn); }
+.link { border: 0; background: none; padding: 0; color: var(--accent); font-weight: 600; font-size: 13px; cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
+.actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
+.btn { min-height: 38px; padding: 6px 18px; border-radius: 99px; border: 1px solid var(--line); background: none; font-weight: 650; cursor: pointer; }
+.btn.main { background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
+.btn[disabled] { opacity: .5; cursor: not-allowed; }
+.next { margin-top: 12px; font-size: 13px; color: var(--muted); }
+.next code { display: block; margin-top: 4px; padding: 8px 10px; border-radius: 8px; background: var(--surface); color: var(--text); font: 12px/1.5 var(--mono); overflow-wrap: anywhere; user-select: all; }
+@media (max-width: 480px) {
+  #app { padding: 14px 12px; }
+  .packs { grid-template-columns: minmax(0, 1fr); }
+  .actions .btn { flex: 1 1 100%; }
+}
+</style>
+</head>
+<body>
+<main id="app"></main>
+<template id="mark"><svg viewBox="0 0 64 64" aria-hidden="true"><rect x="1.5" y="1.5" width="61" height="61" rx="14" fill="#0e1020" stroke="#3a3d5c" stroke-width="3"/><path d="M32 15 19 48M32 15l13 33M24.5 35h15" fill="none" stroke="#9389ff" stroke-width="5" stroke-linecap="round"/><circle cx="32" cy="15" r="7" fill="#ff7a59"/><circle cx="19" cy="48" r="6.5" fill="#fff"/><circle cx="45" cy="48" r="6.5" fill="#fff"/></svg></template>
+<script>
+(() => {
+  'use strict';
+  const TEXT = {
+    en: { packs: 'Packs by job', packsHint: 'Ready-made sets of extensions, chosen by the Agenteca team.', one: '1 extension', many: '{0} extensions', back: '← All the packs', by: 'by {0}', check: 'Points to check', read: 'Read', readOf: 'Read about {0}', install: 'Install with Agenteca', refused: 'This chat does not open links. Copy this address into your browser:', loading: 'Loading the packs…', none: 'No pack yet.', failed: 'The catalog could not be read. Try again in a moment.' },
+    fr: { packs: 'Les packs par métier', packsHint: 'Des ensembles d’extensions prêts à l’emploi, choisis par l’équipe Agenteca.', one: '1 extension', many: '{0} extensions', back: '← Tous les packs', by: 'par {0}', check: 'Points à vérifier', read: 'Lire', readOf: 'Lire la page de {0}', install: 'Installer avec Agenteca', refused: 'Cette conversation n’ouvre pas les liens. Copiez cette adresse dans votre navigateur :', loading: 'Chargement des packs…', none: 'Aucun pack pour l’instant.', failed: 'Le catalogue n’a pas pu être lu. Réessayez dans un instant.' },
+    es: { packs: 'Packs por profesión', packsHint: 'Conjuntos de extensiones listos para usar, elegidos por el equipo de Agenteca.', one: '1 extensión', many: '{0} extensiones', back: '← Todos los packs', by: 'por {0}', check: 'Puntos por revisar', read: 'Leer', readOf: 'Leer la página de {0}', install: 'Instalar con Agenteca', refused: 'Este chat no abre enlaces. Copie esta dirección en su navegador:', loading: 'Cargando los packs…', none: 'Todavía no hay packs.', failed: 'No se pudo leer el catálogo. Inténtelo de nuevo en un momento.' },
+    zh: { packs: '按职业分类的扩展包', packsHint: '由 Agenteca 团队挑选、开箱即用的扩展组合。', one: '1 个扩展', many: '{0} 个扩展', back: '← 所有扩展包', by: '作者：{0}', check: '有需要检查的地方', read: '查看', readOf: '查看 {0} 的页面', install: '用 Agenteca 安装', refused: '此对话无法打开链接。请将此地址复制到浏览器：', loading: '正在加载扩展包…', none: '暂无扩展包。', failed: '无法读取目录。请稍后重试。' },
+    hi: { packs: 'पेशे के अनुसार पैक', packsHint: 'Agenteca टीम के चुने हुए, इस्तेमाल के लिए तैयार एक्सटेंशन।', one: '1 एक्सटेंशन', many: '{0} एक्सटेंशन', back: '← सभी पैक', by: '{0} द्वारा', check: 'जाँचने योग्य बातें', read: 'पढ़ें', readOf: '{0} का पेज पढ़ें', install: 'Agenteca से इंस्टॉल करें', refused: 'यह चैट लिंक नहीं खोलती। यह पता अपने ब्राउज़र में कॉपी करें:', loading: 'पैक लोड हो रहे हैं…', none: 'अभी कोई पैक नहीं है।', failed: 'कैटलॉग पढ़ा नहीं जा सका। थोड़ी देर में फिर कोशिश करें।' },
+  };
+  const ICONS = {
+    code: 'm8 7-5 5 5 5M16 7l5 5-5 5M13.5 4l-3 16',
+    pen: 'M4 20h4L19 9l-4-4L4 16zM13.5 6.5l4 4',
+    chart: 'M4 20V10M10 20V4M16 20v-7M22 20H2',
+    megaphone: 'M3 10v4h3l7 4V6L6 10zM16 8.5a5 5 0 0 1 0 7M18.5 6a8.5 8.5 0 0 1 0 12',
+    scale: 'M12 4v16M7 20h10M5 8h14M5 8l-3 7a3 3 0 0 0 6 0zM19 8l-3 7a3 3 0 0 0 6 0z',
+    school: 'm2 9 10-5 10 5-10 5zM6 11v5c3 2 9 2 12 0v-5M22 9v6',
+    briefcase: 'M3 8h18v12H3zM8 8V5h8v3M3 13h18',
+    palette: 'M12 3a9 9 0 1 0 0 18c1.2 0 2-.8 2-2 0-.6-.3-1-.6-1.4-.3-.4-.5-.8-.5-1.3 0-1 .8-1.8 1.8-1.8H17a4 4 0 0 0 4-4c0-4.2-4-7.5-9-7.5zM7.5 11.5h.01M10 7.5h.01M15 7.5h.01',
+    shield: 'M12 3 4 6v6c0 4.5 3.4 8.3 8 9 4.6-.7 8-4.5 8-9V6zM9 12l2 2 4-4',
+    support: 'M4 14v-2a8 8 0 0 1 16 0v2M4 14h3v5H4zM17 14h3v5h-3zM20 19c0 1.5-2 2.5-5 2.5',
+    search: 'M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14zM20 20l-4-4',
+    sparkles: 'M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8zM19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8z',
+  };
+  let language = 'en';
+  let s = TEXT.en;
+  const speak = (lang) => {
+    const code = String(lang || '').toLowerCase().split('-')[0];
+    if (!Object.hasOwn(TEXT, code)) return;
+    language = code;
+    s = TEXT[code];
+    document.documentElement.lang = code;
+  };
+  const fmt = (m, ...args) => m.replace(/\{(\d+)\}/g, (_, i) => String(args[Number(i)] ?? ''));
+  const count = (n) => (n === 1 ? s.one : fmt(s.many, n));
+
+  // --- JSON-RPC with the assistant ----------------------------------------------
+  let nextId = 1;
+  const pending = new Map();
+  const send = (msg) => window.parent.postMessage({ jsonrpc: '2.0', ...msg }, '*');
+  const request = (method, params) =>
+    new Promise((resolve, reject) => {
+      const id = nextId++;
+      pending.set(id, { resolve, reject });
+      send({ id, method, params });
+    });
+  const notify = (method, params) => send({ method, params });
+
+  window.addEventListener('message', (event) => {
+    if (event.source !== window.parent) return;
+    const m = event.data;
+    if (!m || m.jsonrpc !== '2.0') return;
+    if (m.id !== undefined && !m.method && pending.has(m.id)) {
+      const p = pending.get(m.id);
+      pending.delete(m.id);
+      if (m.error) p.reject(new Error(m.error.message || 'error'));
+      else p.resolve(m.result);
+      return;
+    }
+    if (m.method === 'ui/notifications/tool-result') return showResult(m.params);
+    if (m.method === 'ui/notifications/host-context-changed') return applyContext(m.params);
+    if ((m.method === 'ui/resource-teardown' || m.method === 'ping') && m.id !== undefined) send({ id: m.id, result: {} });
+  });
+
+  // --- Rendering ------------------------------------------------------------------
+  const app = document.getElementById('app');
+  function h(tag, props, ...children) {
+    const el = document.createElement(tag);
+    for (const [k, v] of Object.entries(props || {})) {
+      if (v === undefined || v === null || v === false) continue;
+      if (k === 'class') el.className = v;
+      else if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
+      else if (v === true) el.setAttribute(k, '');
+      else el.setAttribute(k, String(v));
+    }
+    for (const c of children.flat(Infinity)) if (c !== null && c !== undefined && c !== false) el.append(c);
+    return el;
+  }
+  const show = (...children) => app.replaceChildren(...children.flat(Infinity).filter(Boolean));
+  const icon = (name) => {
+    const ns = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(ns, 'svg');
+    for (const [k, v] of Object.entries({ viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', 'stroke-width': '2', 'stroke-linecap': 'round', 'stroke-linejoin': 'round' })) svg.setAttribute(k, v);
+    const path = document.createElementNS(ns, 'path');
+    path.setAttribute('d', Object.hasOwn(ICONS, name) ? ICONS[name] : ICONS.sparkles);
+    svg.append(path);
+    return h('span', { class: 'icon', 'aria-hidden': 'true' }, svg);
+  };
+  const head = (picture, title, hint) =>
+    h('div', { class: 'head' }, picture, h('div', {}, h('h1', { tabindex: '-1' }, title), hint ? h('p', {}, hint) : null));
+
+  /** A link of the site opens in the browser, through the assistant; when it refuses, the address can be copied. */
+  async function open(url, below) {
+    try {
+      const answer = await request('ui/open-link', { url });
+      if (answer && answer.isError) throw new Error('refused');
+      return true;
+    } catch {
+      below.replaceChildren(s.refused, h('code', {}, url));
+      return false;
+    }
+  }
+
+  function listView(d) {
+    const mark = h('span', { class: 'mark' }, document.getElementById('mark').content.cloneNode(true));
+    return [
+      head(mark, s.packs, s.packsHint),
+      d.packs.length === 0
+        ? h('p', { class: 'muted' }, s.none)
+        : h('ul', { class: 'packs' }, d.packs.map((p) =>
+            h('li', {}, h('button', { class: 'pack', type: 'button', onclick: () => load({ pack: p.slug }) },
+              icon(p.icon), h('span', {}, h('b', {}, p.title), h('span', { class: 'count' }, count(p.count))))))),
+    ];
+  }
+
+  function packView(d) {
+    const chosen = new Set(d.packages.map((p) => p.id));
+    const below = h('p', { class: 'next', role: 'status' });
+    const install = h('button', { class: 'btn main', type: 'button', onclick: () => {
+      const url = new URL('/selection', d.site);
+      url.search = new URLSearchParams({ p: [...chosen].join('-'), title: d.pack.title });
+      open(url.href, below);
+    } }, s.install);
+    const total = h('p', {}, count(chosen.size));
+    const redraw = () => {
+      total.textContent = count(chosen.size);
+      install.disabled = chosen.size === 0;
+    };
+    return [
+      h('button', { class: 'back', type: 'button', onclick: () => load({}) }, s.back),
+      h('div', { class: 'head' }, icon(d.pack.icon), h('div', {}, h('h1', { tabindex: '-1' }, d.pack.title), total)),
+      h('ul', { class: 'items' }, d.packages.map((p) => {
+        const id = `p${p.id}`;
+        const box = h('input', { type: 'checkbox', id, checked: true, onchange: () => {
+          if (box.checked) chosen.add(p.id); else chosen.delete(p.id);
+          redraw();
+        } });
+        return h('li', { class: 'item' }, box,
+          h('label', { for: id },
+            h('b', {}, p.title || p.name),
+            h('span', { class: 'by' }, p.author ? fmt(s.by, p.author) : p.name, p.scan === 'clean' ? null : [' · ', h('span', { class: 'check' }, s.check)]),
+            p.description ? h('span', { class: 'desc' }, p.description) : null),
+          h('button', { class: 'link', type: 'button', 'aria-label': fmt(s.readOf, p.title || p.name), onclick: () => open(new URL(`/packages/${p.id}`, d.site).href, below) }, s.read));
+      })),
+      h('div', { class: 'actions' }, install),
+      below,
+    ];
+  }
+
+  async function load(args) {
+    app.setAttribute('aria-busy', 'true');
+    try {
+      showResult(await request('tools/call', { name: 'catalog_packs', arguments: { ...args, language } }));
+      app.querySelector('h1')?.focus();
+    } catch {
+      show(h('p', { class: 'muted', role: 'alert' }, s.failed));
+    }
+    app.removeAttribute('aria-busy');
+  }
+
+  function showResult(result) {
+    const d = result && result.structuredContent;
+    if (!d || result.isError) return show(h('p', { class: 'muted', role: 'alert' }, s.failed));
+    speak(d.language);
+    if (Array.isArray(d.packs)) return show(listView(d));
+    if (d.pack && Array.isArray(d.packages)) return show(packView(d));
+  }
+
+  function applyContext(ctx) {
+    if (!ctx) return;
+    if (ctx.theme) document.documentElement.dataset.theme = ctx.theme;
+    if (ctx.styles && ctx.styles.variables)
+      for (const [k, v] of Object.entries(ctx.styles.variables))
+        if (/^--[a-z0-9-]+$/.test(k) && typeof v === 'string') document.documentElement.style.setProperty(k, v);
+  }
+
+  // The assistant fits the frame to the content.
+  new ResizeObserver(() => {
+    const box = app.getBoundingClientRect();
+    notify('ui/notifications/size-changed', { width: Math.ceil(box.width), height: Math.ceil(box.height) });
+  }).observe(app);
+
+  show(h('p', { class: 'muted' }, s.loading));
+  const info = { name: 'Agenteca packs', version: '1.0.0' };
+  request('ui/initialize', {
+    protocolVersion: '2026-01-26',
+    // The specification says clientInfo, its library appInfo.
+    clientInfo: info,
+    appInfo: info,
+    appCapabilities: { availableDisplayModes: ['inline'] },
+  }).then((result) => {
+    const ctx = result && result.hostContext;
+    applyContext(ctx);
+    if (ctx) { speak(ctx.locale); show(h('p', { class: 'muted' }, s.loading)); }
+    notify('ui/notifications/initialized', {});
+  }).catch(() => show(h('p', { class: 'muted', role: 'alert' }, s.failed)));
+})();
+</script>
+</body>
+</html>
