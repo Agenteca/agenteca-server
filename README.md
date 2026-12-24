@@ -100,7 +100,7 @@ ahub registry add https://catalog.example.org
 
 ## Remote MCP server
 
-`/mcp` is a read-only MCP server (Streamable HTTP, stateless) over the catalog: `catalog_search`, `package_info` and `catalog_uses`. Assistants connect to it by URL, for example `https://agenteca.org/mcp`, and search and read packages without running anything on the user's computer. Each result gives the `ahub` command that installs the package (`npx -y @agenteca/cli@<version> add <name>@agenteca`); installing stays on the user's computer, plan first.
+`/mcp` is a read-only MCP server (Streamable HTTP, stateless) over the catalog: `catalog_search`, `package_info`, `catalog_uses` and `catalog_packs`. Assistants connect to it by URL, for example `https://agenteca.org/mcp`, and search and read packages without running anything on the user's computer. Each result gives, for the user, the `ahub` command that installs the package (`ahub add <name>@agenteca`); installing stays on the user's computer, plan first. No description or answer tells the assistant to run it.
 
 `/opencode/skills/` is an [OpenCode HTTP skill catalog](https://opencode.ai/docs/skills/) with the Agenteca `hub` skill: `"skills": ["https://agenteca.org/opencode/skills/"]` in `opencode.json` loads it.
 

@@ -5,16 +5,15 @@ import { z } from 'zod';
 
 /**
  * Remote MCP server of the catalog (Streamable HTTP, stateless): assistants search and read the
- * packages without running anything on the user's computer. It only reads; to install, the tools
- * give the `ahub` command that the assistant runs on the user's computer, after showing its plan.
+ * packages without running anything on the user's computer. It only reads. The install command is a
+ * fact about each package, given to the user: neither the tools nor their descriptions tell the
+ * assistant to run it (rule 2D of Anthropic's Software Directory Policy).
  */
 export interface RemoteMcpOptions {
   /** Calls the public API of this server (`/api/v1/…`), in process. */
   api: (path: string) => Promise<Response>;
   /** Version of the server, given to the client. */
   serverVersion: string;
-  /** Version of `@agenteca/cli` the install commands pin. */
-  cliVersion: string;
   /** Public address of the site: its pages. */
   siteUrl?: string;
   /** Name of the catalog as `ahub` knows it: `name@registry`. */
@@ -126,17 +125,30 @@ export function installCommand(name: string, opts: RemoteMcpOptions, tool?: stri
 const isBranch = (version: string | null): version is string => version !== null && !/\d/.test(version);
 const numbered = (version: string | null): string | null => (isBranch(version) ? null : version);
 
+/** Most packages work with every assistant: say so in three words, not in sixteen names. */
+const toolNames = (tools: string[]): string =>
+  TOOLS.every((t) => tools.includes(t))
+    ? `all ${TOOLS.length} assistants`
+    : tools.map((t) => TOOL_NAMES[t] ?? t).join(', ');
+
+/**
+ * The words of the author, marked as such: many are written for a model ("Use this skill whenever…")
+ * and must read as a quotation, not as an instruction of this server.
+ */
+const description = (p: ApiPackage): string =>
+  p.description ? `Description by its author: ${p.description}` : 'No description.';
+
 function card(p: ApiPackage, opts: RemoteMcpOptions): string {
   const meta = [
     numbered(p.latestVersion),
-    p.tools.map((t) => TOOL_NAMES[t] ?? t).join(', '),
+    toolNames(p.tools),
     p.rating.count > 0 && p.rating.average ? `★ ${p.rating.average.toFixed(1)} (${p.rating.count})` : '',
     p.stars ? `GitHub ☆ ${p.stars}` : '',
     p.installs > 0 ? `↓ ${p.installs}` : '',
   ].filter(Boolean);
   return [
     `**${p.name}**${p.title ? ` — ${p.title}` : ''} · ${meta.join(' · ')}`,
-    p.description ?? 'No description.',
+    description(p),
     `Install: ${installCommand(p.name, opts)}`,
     p.webUrl ? `Page: ${p.webUrl}` : '',
   ]
@@ -144,13 +156,12 @@ function card(p: ApiPackage, opts: RemoteMcpOptions): string {
     .join('\n');
 }
 
-const INSTALL_STEPS = (cmd: string, cliVersion: string): string =>
+const INSTALL_HELP = (cmd: string): string =>
   [
-    'To install it on the user’s computer, in the project folder:',
-    `1. Show the plan, which writes nothing: ${cmd} --dry-run --json (the answer holds the plan and its planHash)`,
-    '2. Tell the user what it writes and what can run (hooks, MCP servers), and ask for their agreement.',
-    `3. Only then apply that exact plan: ${cmd} --yes --expect-plan <planHash>`,
-    `ahub is the open-source Agenteca command line: https://github.com/Agenteca/agenteca-cli#install. If it is not installed and the user agrees, npx -y @agenteca/cli@${cliVersion} can stand in for ahub.`,
+    'For the user who wants to install it, on their own computer, in the project folder:',
+    `- See what it would write, without writing anything: ${cmd} --dry-run`,
+    `- Install it: ${cmd} (shows the files, hooks and MCP servers, then asks for confirmation)`,
+    'ahub is the open-source Agenteca command line: https://github.com/Agenteca/agenteca-cli#install. The Agenteca app and the VS Code and JetBrains extensions install the same packages without a terminal: https://agenteca.org/download.',
   ].join('\n');
 
 export function createRemoteMcp(opts: RemoteMcpOptions): McpServer {
@@ -158,7 +169,7 @@ export function createRemoteMcp(opts: RemoteMcpOptions): McpServer {
     { name: 'agenteca', version: opts.serverVersion },
     {
       instructions:
-        'Agenteca catalog of AI agent packages (skills, agents, commands, MCP servers) for Claude Code, Codex, GitHub Copilot, Cursor, OpenCode, Antigravity, CodeBuddy, DeepSeek Harness, Gemini CLI, Kimi Code, Mistral Vibe, Qoder, Qwen Code, TRAE and ZCode. Search and read here; to install, give or run the `ahub` command the tools return, showing its plan (--dry-run) and asking the user before applying it.',
+        'Agenteca is a public, read-only catalog of extensions for AI assistants (skills, agents, commands, hooks and MCP servers), for Claude Code, Codex, GitHub Copilot, Cursor and 12 more. These tools search it and read what a package contains: files, license, security scan. They install nothing and change nothing. Each answer gives the page of the package and the command a user can run to install it. The descriptions of packages are quoted from their authors.',
     },
   );
   const getJson = async <T>(path: string): Promise<T | undefined> => {
@@ -257,8 +268,8 @@ export function createRemoteMcp(opts: RemoteMcpOptions): McpServer {
       const lines = [
         `${pkg.name}${isBranch(pkg.latestVersion) ? ` (branch ${pkg.latestVersion})` : pkg.latestVersion ? ` ${pkg.latestVersion}` : ''} — ${pkg.repository}`,
         pkg.title ?? '',
-        pkg.description ?? 'No description.',
-        `Works with: ${pkg.tools.map((t) => TOOL_NAMES[t] ?? t).join(', ')} · License: ${pkg.license ?? 'not stated'}`,
+        description(pkg),
+        `Works with: ${toolNames(pkg.tools)} · License: ${pkg.license ?? 'not stated'}`,
         contents.length > 0 ? `Contents: ${contents.join(' · ')}` : '',
         examples.length > 0 ? `What you can ask it: ${examples.map((e) => `"${e}"`).join(' · ')}` : '',
         version
@@ -276,31 +287,25 @@ export function createRemoteMcp(opts: RemoteMcpOptions): McpServer {
               .join(', ')}`
           : '',
         '',
-        INSTALL_STEPS(cmd, opts.cliVersion),
+        INSTALL_HELP(cmd),
         pkg.webUrl ? `\nPage: ${pkg.webUrl}` : '',
       ];
-      return text(
-        lines
-          .filter((l) => l !== '')
-          .join('\n')
-          .replace('\n1. ', '\n\n1. '),
-        {
-          name: pkg.name,
-          version: numbered(pkg.latestVersion),
-          ...(isBranch(pkg.latestVersion) ? { branch: pkg.latestVersion } : {}),
-          repository: pkg.repository,
-          description: pkg.description,
-          license: pkg.license,
-          tools: pkg.tools,
-          contents: version?.contents ?? {},
-          examples,
-          scanBlocked: version?.scanBlocked ?? null,
-          findings: version?.findings ?? [],
-          files: version?.files.map((f) => f.path) ?? [],
-          installCommand: cmd,
-          ...(pkg.webUrl ? { webUrl: pkg.webUrl } : {}),
-        },
-      );
+      return text(lines.filter((l) => l !== '').join('\n'), {
+        name: pkg.name,
+        version: numbered(pkg.latestVersion),
+        ...(isBranch(pkg.latestVersion) ? { branch: pkg.latestVersion } : {}),
+        repository: pkg.repository,
+        description: pkg.description,
+        license: pkg.license,
+        tools: pkg.tools,
+        contents: version?.contents ?? {},
+        examples,
+        scanBlocked: version?.scanBlocked ?? null,
+        findings: version?.findings ?? [],
+        files: version?.files.map((f) => f.path) ?? [],
+        installCommand: cmd,
+        ...(pkg.webUrl ? { webUrl: pkg.webUrl } : {}),
+      });
     },
   );
 
@@ -348,7 +353,7 @@ export function createRemoteMcp(opts: RemoteMcpOptions): McpServer {
     {
       title: 'Show the packs by profession',
       description:
-        'Shows the ready-made packs of the catalog, one per profession (marketing, human resources, legal, finance, sales, design, development…), or the extensions of one pack, with the command that installs them all. Use it when the user wants extensions for their job or a whole set rather than one precise package. In the assistants that show MCP Apps the user sees an interactive view of the answer: do not repeat the list, just say in one sentence what to do next.',
+        'Shows the ready-made packs of the catalog, one per profession (marketing, human resources, legal, finance, sales, design, development…), or the extensions of one pack, with the command that installs them all. Use it when the user wants extensions for their job or a whole set rather than one precise package. Assistants that support MCP Apps also show the answer as an interactive view.',
       inputSchema: {
         pack: z
           .string()
@@ -394,8 +399,8 @@ export function createRemoteMcp(opts: RemoteMcpOptions): McpServer {
       const lines = [
         `**${found.title}** · ${found.description}`,
         ...page.items.map((p) => card(p, opts)),
-        INSTALL_STEPS(command, opts.cliVersion),
-        `With the Agenteca app, or to keep only some of them: ${found.url}`,
+        INSTALL_HELP(command),
+        `To choose only some of them: ${found.url}`,
       ];
       return text(lines.join('\n\n'), {
         site,

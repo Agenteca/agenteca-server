@@ -1,6 +1,5 @@
 import { Script } from 'node:vm';
 import { afterAll, describe, expect, it } from 'vitest';
-import { AHUB_VERSION } from '@agenteca/core';
 import { cleanupTmp, demoPackage, gitRepo, harness } from './helpers.js';
 
 afterAll(cleanupTmp);
@@ -82,16 +81,38 @@ describe('remote MCP server (/mcp)', () => {
     expect(untagged.info.content[0].text).toContain('demo-pack (branch main) — ');
   });
 
-  it('reads a package with its contents, scan and plan-first install steps', async () => {
+  it('describes the catalog without telling the assistant to run anything', async () => {
+    const { rpc } = await setup();
+    const { instructions } = (
+      await rpc('initialize', {
+        protocolVersion: '2025-06-18',
+        capabilities: {},
+        clientInfo: { name: 'test', version: '0' },
+      })
+    ).result;
+    const { tools } = (await rpc('tools/list')).result as {
+      tools: Array<{ name: string; title: string; description: string }>;
+    };
+    for (const words of [instructions, ...tools.map((t) => t.description)])
+      expect(words).not.toMatch(/npx|--yes|\brun the\b|do not|\bjust say\b/i);
+    for (const t of tools) {
+      expect(t.title).toBeTruthy();
+      expect(t.name.length).toBeLessThanOrEqual(64);
+    }
+    const found = (await rpc('tools/call', { name: 'catalog_search', arguments: { query: 'demo' } })).result;
+    expect(found.content[0].text).toContain('Description by its author: ');
+  });
+
+  it('reads a package with its contents, its scan and how the user installs it', async () => {
     const { rpc } = await setup();
     const info = (
       await rpc('tools/call', { name: 'package_info', arguments: { name: 'demo-pack', tool: 'claude' } })
     ).result;
     expect(info.isError).toBeFalsy();
     expect(info.content[0].text).toContain('Security scan: nothing to report');
-    expect(info.content[0].text).toContain('ahub add demo-pack@agenteca --tool claude --dry-run --json');
-    expect(info.content[0].text).toContain('--yes --expect-plan <planHash>');
-    expect(info.content[0].text).toContain(`npx -y @agenteca/cli@${AHUB_VERSION}`);
+    expect(info.content[0].text).toContain('ahub add demo-pack@agenteca --tool claude --dry-run');
+    expect(info.content[0].text).toContain('then asks for confirmation');
+    expect(info.content[0].text).not.toMatch(/npx|--yes/);
     expect(info.structuredContent.installCommand).toContain('--tool claude');
     expect(info.content[0].text).toContain('agents: reviewer');
     const missing = (await rpc('tools/call', { name: 'package_info', arguments: { name: 'unknown' } }))

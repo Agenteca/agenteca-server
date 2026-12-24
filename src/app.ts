@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { AHUB_VERSION, type Catalog, exportMarketplace, type MarketplaceFormat } from '@agenteca/core';
+import { type Catalog, exportMarketplace, type MarketplaceFormat } from '@agenteca/core';
 import { handleMcpRequest } from './mcp.js';
 import { OPENCODE_HUB_SKILL } from './opencode-skill.js';
 import { badgeSvg, packageBadge } from './badge.js';
@@ -3749,7 +3749,6 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
     handleMcpRequest(c.req.raw, {
       api: async (path) => app.request(path),
       serverVersion: API_VERSION,
-      cliVersion: AHUB_VERSION,
       ...(webUrl ? { siteUrl: webUrl } : {}),
     }),
   );
