@@ -3687,7 +3687,7 @@
           "Packages"
         ],
         "summary": "Sets the translation of the description in a language (maintainer or editor)",
-        "description": "The translation is tied to the current description: when the package publishes another one, it is no longer served until it is translated again.",
+        "description": "The translation is tied to the current description: when the package publishes another one, it is no longer served until it is translated again. A change of a few words in a long description keeps it.",
         "security": [
           {
             "bearerAuth": []

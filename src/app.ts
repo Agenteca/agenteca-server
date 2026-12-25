@@ -8,6 +8,7 @@ import { bodyLimit } from 'hono/body-limit';
 import { Memory } from './memory.js';
 import { isPartial, keeper, type Match, matchDoc, parseQuery, type ReadyDoc, readyDoc } from './search.js';
 import { network, Throttle } from './throttle.js';
+import { stillTranslates, textHash, type TranslatedFrom } from './translation.js';
 import { createRoute, OpenAPIHono, z } from '@hono/zod-openapi';
 import type { Context } from 'hono';
 import {
@@ -516,7 +517,6 @@ const LangQuery = z
   .optional()
   .openapi({ description: 'Language of the descriptions, when the catalog has a translation.' });
 type Lang = z.infer<typeof LangQuery>;
-const textHash = (text: string): string => createHash('sha256').update(text).digest('hex');
 /** Account or organisation that owns the GitHub repository of a source (`owner/repo/…`); none elsewhere. */
 const repositoryOwner = (source: string): string | undefined => {
   const parts = source.split('/');
@@ -741,20 +741,22 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
         .all(lang ?? 'en') as Array<{ package_id: number; text: string }>;
       return new Map(rows.map((r) => [r.package_id, r.text]));
     });
-  type Translation = { text: string; source_hash: string };
+  type Translation = { text: string } & TranslatedFrom;
   /** Translations of the descriptions in a language, by package. */
   const translationsIn = (lang: Lang): Map<number, Translation> => {
     if (!lang || lang === 'en') return new Map();
     return memory.get(`translations ${lang}`, () => {
       const rows = db
-        .prepare('SELECT package_id, text, source_hash FROM package_descriptions WHERE locale = ?')
+        .prepare(
+          'SELECT package_id, text, source_hash, source_text FROM package_descriptions WHERE locale = ?',
+        )
         .all(lang) as Array<Translation & { package_id: number }>;
       return new Map(rows.map((r) => [r.package_id, r]));
     });
   };
   const allRatings = (): Map<number, RatingSummary> => memory.get('ratings', () => ratingsByPackage(db));
   const allInstalls = (): Map<number, number> => memory.get('installs', () => installsByPackage(db));
-  /** The description in `lang` when a translation of the current text exists, else as published. */
+  /** The description in `lang` when a translation still stands for the current text, else as published. */
   const describe = (
     pkg: PackageRow,
     lang: Lang,
@@ -765,9 +767,11 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
       const tr = translations
         ? translations.get(pkg.id)
         : (db
-            .prepare('SELECT text, source_hash FROM package_descriptions WHERE package_id = ? AND locale = ?')
+            .prepare(
+              'SELECT text, source_hash, source_text FROM package_descriptions WHERE package_id = ? AND locale = ?',
+            )
             .get(pkg.id, lang) as Translation | undefined);
-      if (tr && tr.source_hash === textHash(original))
+      if (tr && stillTranslates(tr, original))
         return { description: tr.text, descriptionLanguage: lang, originalDescription: original };
     }
     return { description: original, descriptionLanguage: null, originalDescription: null };
@@ -853,8 +857,8 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
       };
       type Text = { package_id: number; text: string };
       // Every translation of the descriptions: a request in one language finds a package described in another.
-      const translated = texts<Text & { source_hash: string }>(
-        db.prepare('SELECT package_id, text, source_hash FROM package_descriptions').all(),
+      const translated = texts<Text & TranslatedFrom>(
+        db.prepare('SELECT package_id, text, source_hash, source_text FROM package_descriptions').all(),
       );
       // Examples of requests, in every language: the closest thing to how people ask.
       const examples = texts<Text>(db.prepare('SELECT package_id, text FROM package_examples').all());
@@ -885,7 +889,9 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
           // served. The source names the publisher (anthropics/skills/…): searching for it finds its packages.
           text: [
             description,
-            ...(translated.get(r.id) ?? []).filter((x) => x.source_hash === hash).map((x) => x.text),
+            ...(translated.get(r.id) ?? [])
+              .filter((x) => stillTranslates(x, description, hash))
+              .map((x) => x.text),
             r.source,
           ].join(' '),
           examples: (examples.get(r.id) ?? []).map((x) => x.text),
@@ -2180,11 +2186,11 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
     return (
       db
         .prepare('SELECT * FROM package_descriptions WHERE package_id = ? ORDER BY locale')
-        .all(pkg.id) as Array<{ locale: string; text: string; source_hash: string; updated_at: string }>
+        .all(pkg.id) as Array<{ locale: string; text: string; updated_at: string } & TranslatedFrom>
     ).map((r) => ({
       language: r.locale as (typeof TRANSLATED_LANGUAGES)[number],
       text: r.text,
-      stale: r.source_hash !== textHash(original),
+      stale: !stillTranslates(r, original),
       updatedAt: r.updated_at,
     }));
   };
@@ -2220,7 +2226,7 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
       tags: ['Packages'],
       summary: 'Sets the translation of the description in a language (maintainer or editor)',
       description:
-        'The translation is tied to the current description: when the package publishes another one, it is no longer served until it is translated again.',
+        'The translation is tied to the current description: when the package publishes another one, it is no longer served until it is translated again. A change of a few words in a long description keeps it.',
       security,
       request: {
         params: LanguageParam,
@@ -2246,9 +2252,10 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
         throw new HttpError(409, 'NO_DESCRIPTION', 'this package has no description to translate');
       const now = new Date().toISOString();
       db.prepare(
-        `INSERT INTO package_descriptions (package_id, locale, text, source_hash, updated_at) VALUES (?, ?, ?, ?, ?)
-         ON CONFLICT (package_id, locale) DO UPDATE SET text = excluded.text, source_hash = excluded.source_hash, updated_at = excluded.updated_at`,
-      ).run(pkg.id, language, c.req.valid('json').text, textHash(original), now);
+        `INSERT INTO package_descriptions (package_id, locale, text, source_hash, source_text, updated_at) VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT (package_id, locale) DO UPDATE SET text = excluded.text, source_hash = excluded.source_hash,
+           source_text = excluded.source_text, updated_at = excluded.updated_at`,
+      ).run(pkg.id, language, c.req.valid('json').text, textHash(original), original, now);
       audit(c, 'package.translate', 'success', pkg.name, { language });
       return c.json(
         translationRows(pkg).find((t) => t.language === language)!,

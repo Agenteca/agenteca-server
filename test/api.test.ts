@@ -356,6 +356,43 @@ describe('catalogue', () => {
     expect((await h.call('GET', `/api/v1/packages/${id}/descriptions`)).body.items).toEqual([]);
   });
 
+  it('keeps a translation when its author changes a few words of a long description', async () => {
+    const repo = await gitRepo(demoPackage('1.0.0'), 'v1.0.0');
+    const h = await harness({ [ID]: repo });
+    const id = (
+      await h.call('POST', '/api/v1/packages', { token: h.tokens.editor, body: { source: SOURCE } })
+    ).body.package.id as number;
+    const describe = (description: string) =>
+      h.call('PATCH', `/api/v1/packages/${id}`, { token: h.tokens.editor, body: { description } });
+    const long = (sdks: string) =>
+      `Build, deploy and operate applications: infrastructure as code, core services, databases, monitoring, messaging, SDKs (${sdks}), cost reviews.`;
+    await describe(long('boto3, JS, Swift'));
+    await h.call('PUT', `/api/v1/packages/${id}/descriptions/fr`, {
+      token: h.tokens.editor,
+      body: { text: 'Construisez et exploitez vos applications.' },
+    });
+    const inFrench = async () => (await h.call('GET', `/api/v1/packages/${id}?lang=fr`)).body;
+
+    await describe(long('Java, boto3, JS, Swift'));
+    expect(await inFrench()).toMatchObject({
+      description: 'Construisez et exploitez vos applications.',
+      descriptionLanguage: 'fr',
+      originalDescription: long('Java, boto3, JS, Swift'),
+    });
+    expect((await h.call('GET', `/api/v1/packages/${id}/descriptions`)).body.items[0].stale).toBe(false);
+    expect((await h.call('GET', '/api/v1/packages?q=exploitez')).body.total).toBe(1);
+
+    // Compared with the text that was translated, not with the last one: small changes do not add up.
+    await describe(long('Java, boto3, JS, Swift, Go, Rust, PHP'));
+    expect((await inFrench()).descriptionLanguage).toBeNull();
+    // One word is enough when it turns the sentence around.
+    await describe(`Deprecated. ${long('boto3, JS, Swift')}`);
+    expect((await inFrench()).descriptionLanguage).toBeNull();
+    // Back to the text that was translated.
+    await describe(long('boto3, JS, Swift'));
+    expect((await inFrench()).descriptionLanguage).toBe('fr');
+  });
+
   it('lets the publisher name a package and state its tools, and keeps them on refresh', async () => {
     // Two native plugins of different tools that both call themselves "agenteca".
     const plugin = (tool: string) => ({

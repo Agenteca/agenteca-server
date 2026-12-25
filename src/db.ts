@@ -1,4 +1,5 @@
 import Database from 'better-sqlite3';
+import { textHash } from './translation.js';
 
 export type Db = Database.Database;
 
@@ -242,11 +243,24 @@ export const MIGRATIONS: string[] = [
   ALTER TABLE packages ADD COLUMN github_repo_id INTEGER;
   ALTER TABLE packages ADD COLUMN github_repo_other INTEGER;
   `,
+  // 12: The text a translation was made from, to tell a change of a few words from another description.
+  // A translation already stale keeps null: the text it was made from is gone.
+  `
+  ALTER TABLE package_descriptions ADD COLUMN source_text TEXT;
+  UPDATE package_descriptions SET source_text = (
+    SELECT COALESCE(p.custom_description, p.description) FROM packages p
+    WHERE p.id = package_id AND text_hash(COALESCE(p.custom_description, p.description)) = source_hash
+  );
+  `,
 ];
 
 /** Opens the database (file or `:memory:`) and applies the missing migrations. */
 export function openDb(file: string): Db {
   const db = new Database(file);
+  // Used by migration 12.
+  db.function('text_hash', { deterministic: true }, (text) =>
+    typeof text === 'string' ? textHash(text) : null,
+  );
   db.pragma('journal_mode = WAL');
   // Off while migrating: a table rebuild drops and renames a table that others reference
   // (procedure recommended by SQLite). The references are checked before switching it back on.

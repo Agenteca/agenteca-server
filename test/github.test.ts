@@ -1,6 +1,7 @@
 import Database from 'better-sqlite3';
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import { MIGRATIONS, openDb, refreshAll, type GitHubOptions } from '../src/index.js';
+import { textHash } from '../src/translation.js';
 import { cleanupTmp, commit, demoPackage, gitRepo, harness, tmpDir } from './helpers.js';
 
 afterAll(cleanupTmp);
@@ -547,6 +548,34 @@ describe('database migrations', () => {
       (r) => (JSON.parse(r.tools) as string[]).length,
     );
     expect(tools).toEqual([16, 5, 1]);
+    db.close();
+  });
+
+  it('keeps the text each translation was made from, when it is still there', async () => {
+    const file = `${await tmpDir()}/old.sqlite`;
+    const old = new Database(file);
+    old.exec('CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)');
+    for (const [i, m] of MIGRATIONS.slice(0, 11).entries()) {
+      old.exec(m);
+      old.prepare('INSERT INTO schema_migrations VALUES (?, ?)').run(i + 1, 'then');
+    }
+    old.exec(`
+      INSERT INTO catalogs (id, slug, name, visibility, created_at) VALUES (1, 'default', 'C', 'public', 'then');
+      INSERT INTO packages (id, catalog_id, name, source, tools, tags, status, created_at, updated_at, description, custom_description) VALUES
+        (1, 1, 'published', 'acme/a', '[]', '[]', 'published', 'then', 'then', 'From the file', NULL),
+        (2, 1, 'written', 'acme/b', '[]', '[]', 'published', 'then', 'then', 'From the file', 'By hand'),
+        (3, 1, 'changed', 'acme/c', '[]', '[]', 'published', 'then', 'then', 'Another text', NULL);
+    `);
+    const add = old.prepare("INSERT INTO package_descriptions VALUES (?, 'fr', 'Texte', ?, 'then')");
+    add.run(1, textHash('From the file'));
+    add.run(2, textHash('By hand'));
+    add.run(3, textHash('From the file'));
+    old.close();
+
+    const db = openDb(file);
+    expect(
+      db.prepare('SELECT source_text FROM package_descriptions ORDER BY package_id').pluck().all(),
+    ).toEqual(['From the file', 'By hand', null]);
     db.close();
   });
 });
