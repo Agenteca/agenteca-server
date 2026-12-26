@@ -102,6 +102,18 @@ h1 { font-size: 18px; line-height: 1.3; }
     search: 'M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14zM20 20l-4-4',
     sparkles: 'M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8zM19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8z',
   };
+  Object.assign(ICONS, {
+    cart: 'M3 4h2.5l2.6 11h9.6l2.3-8H6.6M9.5 20h.01M16.5 20h.01',
+    bank: 'M3 9l9-5 9 5zM5 9v8M10 9v8M14 9v8M19 9v8M3 20h18',
+    video: 'M3 6h12v12H3zM15 10.5l6-3.5v10l-6-3.5',
+    phone: 'M7 2.5h10v19H7zM11 18.5h2',
+    cloud: 'M7 19a5 5 0 0 1-.6-9.96A6 6 0 0 1 18 8.6 5.2 5.2 0 0 1 17 19z',
+    database: 'M4 6c0-1.7 3.6-3 8-3s8 1.3 8 3-3.6 3-8 3-8-1.3-8-3zM4 6v12c0 1.7 3.6 3 8 3s8-1.3 8-3V6M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3',
+    people: 'M9 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7zM2.5 20c0-3.6 2.9-6 6.5-6s6.5 2.4 6.5 6M16 4.5a3.3 3.3 0 0 1 0 6.3M18 14.6c2.1.8 3.5 2.7 3.5 5.4',
+    flask: 'M9 3h6M10 3v6l-5.5 9.5A1.7 1.7 0 0 0 6 21h12a1.7 1.7 0 0 0 1.5-2.5L14 9V3M7.5 15h9',
+    checklist: 'M4 6l1.5 1.5L8 5M4 13l1.5 1.5L8 12M4 20l1.5 1.5L8 19M12 6h8M12 13h8M12 20h8',
+    building: 'M5 21V4h9v17M14 9h5v12M3 21h18M8 8h3M8 12h3M8 16h3',
+  });
   let language = 'en';
   let s = TEXT.en;
   const speak = (lang) => {
@@ -194,14 +206,16 @@ h1 { font-size: 18px; line-height: 1.3; }
   }
 
   function packView(d) {
-    const chosen = new Set(d.packages.map((p) => p.id));
+    const chosen = new Set(d.packages.filter((p) => p.selected !== false).map((p) => p.id));
+    const nameOf = (p) => p.brand || p.label || p.title || p.name;
     const below = h('p', { class: 'next', role: 'status' });
     const install = h('button', { class: 'btn main', type: 'button', onclick: () => {
       const url = new URL('/selection', d.site);
-      url.search = new URLSearchParams({ p: [...chosen].join('-'), title: d.pack.title });
+      url.search = new URLSearchParams({ p: [...chosen].join('-'), title: d.pack.title, pack: d.pack.slug });
       open(url.href, below);
     } }, s.install);
     const total = h('p', {}, count(chosen.size));
+    install.disabled = chosen.size === 0;
     const redraw = () => {
       total.textContent = count(chosen.size);
       install.disabled = chosen.size === 0;
@@ -211,16 +225,16 @@ h1 { font-size: 18px; line-height: 1.3; }
       h('div', { class: 'head' }, icon(d.pack.icon), h('div', {}, h('h1', { tabindex: '-1' }, d.pack.title), total)),
       h('ul', { class: 'items' }, d.packages.map((p) => {
         const id = `p${p.id}`;
-        const box = h('input', { type: 'checkbox', id, checked: true, onchange: () => {
+        const box = h('input', { type: 'checkbox', id, checked: p.selected !== false, onchange: () => {
           if (box.checked) chosen.add(p.id); else chosen.delete(p.id);
           redraw();
         } });
         return h('li', { class: 'item' }, box,
           h('label', { for: id },
-            h('b', {}, p.title || p.name),
+            h('b', {}, nameOf(p)),
             h('span', { class: 'by' }, p.author ? fmt(s.by, p.author) : p.name, p.scan === 'clean' ? null : [' · ', h('span', { class: 'check' }, s.check)]),
-            p.description ? h('span', { class: 'desc' }, p.description) : null),
-          h('button', { class: 'link', type: 'button', 'aria-label': fmt(s.readOf, p.title || p.name), onclick: () => open(new URL(`/packages/${p.id}`, d.site).href, below) }, s.read));
+            (p.brand && p.label) || p.description ? h('span', { class: 'desc' }, (p.brand && p.label) || p.description) : null),
+          h('button', { class: 'link', type: 'button', 'aria-label': fmt(s.readOf, nameOf(p)), onclick: () => open(new URL(`/packages/${p.id}`, d.site).href, below) }, s.read));
       })),
       h('div', { class: 'actions' }, install),
       below,

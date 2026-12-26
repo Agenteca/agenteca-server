@@ -69,7 +69,16 @@ export const TOOL_NAMES: Record<string, string> = {
   zcode: 'ZCode',
 };
 
+interface ApiChoice {
+  kind: 'task' | 'app';
+  label: string | null;
+  brand: string | null;
+  selected: boolean;
+}
+
 interface ApiPackage {
+  /** In the list of a pack. */
+  choice?: ApiChoice;
   id: number;
   name: string;
   title?: string | null;
@@ -94,6 +103,7 @@ interface ApiCollection {
   translations: Partial<Record<string, { title: string; description?: string }>>;
   icon: string;
   packageCount: number;
+  choiceCount: number;
 }
 
 interface ApiVersion {
@@ -373,13 +383,13 @@ export function createRemoteMcp(opts: RemoteMcpOptions): McpServer {
       const collections = await getJson<{ items: ApiCollection[] }>('/api/v1/collections');
       if (!collections) return error('The catalog could not be read; try again later.');
       const packs = collections.items
-        .filter((p) => p.packageCount > 0)
+        .filter((p) => p.choiceCount > 0)
         .map((p) => ({
           slug: p.slug,
           title: p.translations[language]?.title ?? p.title,
           description: p.translations[language]?.description ?? p.description,
           icon: p.icon,
-          count: p.packageCount,
+          count: p.choiceCount,
           url: `${site}/collections/${p.slug}`,
         }));
       if (!pack)
@@ -392,15 +402,35 @@ export function createRemoteMcp(opts: RemoteMcpOptions): McpServer {
       const found = packs.find((p) => p.slug === pack.trim().toLowerCase());
       if (!found) return error(`No pack "${pack}". The packs: ${packs.map((p) => p.slug).join(', ')}.`);
       const page = await getJson<{ items: ApiPackage[] }>(
-        `/api/v1/packages?${new URLSearchParams({ collection: found.slug, lang: language, pageSize: '30' })}`,
+        `/api/v1/packages?${new URLSearchParams({ collection: found.slug, choices: 'all', lang: language, pageSize: '100' })}`,
       );
       if (!page) return error('The catalog could not be read; try again later.');
-      const command = `ahub add ${page.items.map((p) => `${p.name}@${opts.registry ?? 'agenteca'}`).join(' ')}`;
+      // What the pack installs, then what it only offers: a line each, to keep the answer readable.
+      const taken = page.items.filter((p) => p.choice?.selected !== false);
+      const offered = page.items.filter((p) => p.choice?.selected === false);
+      const named = `pack:${found.slug}@${opts.registry ?? 'agenteca'}`;
+      const command =
+        taken.length > 0
+          ? `ahub add ${named}`
+          : `ahub add ${named} --only ${offered.map((p) => p.name).join(',')}`;
+      const offer = (kind: ApiChoice['kind'], heading: string): string[] => {
+        const list = offered.filter((p) => p.choice!.kind === kind);
+        const line = (p: ApiPackage) =>
+          `- ${[p.choice!.brand, p.choice!.label ?? p.title].filter(Boolean).join(': ')} (${p.name})`;
+        return list.length > 0 ? [[heading, ...list.map(line)].join('\n')] : [];
+      };
       const lines = [
         `**${found.title}** · ${found.description}`,
-        ...page.items.map((p) => card(p, opts)),
+        ...taken.map((p) => (p.choice?.label ? `${p.choice.label}:\n${card(p, opts)}` : card(p, opts))),
+        ...offer('task', 'Also offered, not installed unless chosen:'),
+        ...offer('app', 'Software it can connect to, not connected unless chosen:'),
         INSTALL_HELP(command),
-        `To choose only some of them: ${found.url}`,
+        ...(offered.length > 0
+          ? [
+              `To install other ones of this pack, name every one wanted: ahub add ${named} --only <names, separated by commas>`,
+            ]
+          : []),
+        `To choose on the web site: ${found.url}`,
       ];
       return text(lines.join('\n\n'), {
         site,
@@ -414,6 +444,10 @@ export function createRemoteMcp(opts: RemoteMcpOptions): McpServer {
           author: /^[^/.]+(?=\/)/.exec(p.repository)?.[0] ?? null,
           scan: p.scan,
           license: p.license,
+          kind: p.choice?.kind ?? 'task',
+          label: p.choice?.label ?? null,
+          brand: p.choice?.brand ?? null,
+          selected: p.choice?.selected !== false,
           installCommand: installCommand(p.name, opts),
           ...(p.webUrl ? { webUrl: p.webUrl } : {}),
         })),

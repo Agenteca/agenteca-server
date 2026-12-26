@@ -138,7 +138,7 @@ describe('packs in the conversation (MCP Apps)', () => {
     });
     const packs = async (args: unknown) =>
       (await rpc('tools/call', { name: 'catalog_packs', arguments: args })).result;
-    return { rpc, packs };
+    return { h, rpc, packs };
   };
 
   it('links its tool to a page of its own, which asks for no network access', async () => {
@@ -160,7 +160,7 @@ describe('packs in the conversation (MCP Apps)', () => {
   });
 
   it('lists the packs, then gives the extensions of one with the command that installs them all', async () => {
-    const { packs } = await withPack();
+    const { h, packs } = await withPack();
     const all = await packs({ language: 'fr' });
     expect(all.structuredContent).toMatchObject({
       site: 'https://agenteca.org',
@@ -170,14 +170,25 @@ describe('packs in the conversation (MCP Apps)', () => {
     const one = await packs({ pack: 'writing' });
     expect(one.structuredContent.pack).toMatchObject({
       title: 'Writing',
-      installCommand: 'ahub add demo-pack@agenteca',
+      installCommand: 'ahub add pack:writing@agenteca',
     });
     expect(one.structuredContent.packages).toEqual([
-      expect.objectContaining({ id: 1, name: 'demo-pack', author: 'acme', scan: 'clean' }),
+      expect.objectContaining({ id: 1, name: 'demo-pack', author: 'acme', scan: 'clean', selected: true }),
     ]);
     // Without the page, the text says as much.
-    expect(one.content[0].text).toContain('ahub add demo-pack@agenteca');
+    expect(one.content[0].text).toContain('ahub add pack:writing@agenteca');
     expect(one.content[0].text).toContain('https://agenteca.org/collections/writing');
+    // A pack that only offers: nothing installed unless chosen.
+    await h.call('PUT', '/api/v1/collections/writing', {
+      token: h.tokens.admin,
+      body: {
+        title: 'Writing',
+        choices: [{ id: 1, kind: 'app', brand: 'Notes', labels: { en: 'Pages' }, selected: false }],
+      },
+    });
+    const offer = await packs({ pack: 'writing' });
+    expect(offer.content[0].text).toContain('- Notes: Pages (demo-pack)');
+    expect(offer.structuredContent.packages[0]).toMatchObject({ brand: 'Notes', selected: false });
     const none = await packs({ pack: 'cooking' });
     expect(none.isError).toBe(true);
     expect(none.content[0].text).toContain('writing');

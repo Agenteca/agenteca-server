@@ -252,6 +252,16 @@ export const MIGRATIONS: string[] = [
     WHERE p.id = package_id AND text_hash(COALESCE(p.custom_description, p.description)) = source_hash
   );
   `,
+  // 13: A collection as a choice: what each package is for there, and whether the collection takes it
+  // unless told otherwise. The packages of the collections made before are all taken.
+  `
+  ALTER TABLE collections ADD COLUMN family TEXT;
+  ALTER TABLE collection_packages ADD COLUMN kind TEXT NOT NULL DEFAULT 'task';
+  ALTER TABLE collection_packages ADD COLUMN selected INTEGER NOT NULL DEFAULT 1;
+  ALTER TABLE collection_packages ADD COLUMN connections INTEGER NOT NULL DEFAULT 1;
+  ALTER TABLE collection_packages ADD COLUMN brand TEXT;
+  ALTER TABLE collection_packages ADD COLUMN labels TEXT NOT NULL DEFAULT '{}';
+  `,
 ];
 
 /** Opens the database (file or `:memory:`) and applies the missing migrations. */
@@ -372,8 +382,26 @@ export interface CollectionRow {
   translations: string;
   icon: string;
   position: number;
+  /** Group of professions it belongs to, when it has one. */
+  family: string | null;
   created_at: string;
   updated_at: string;
+}
+
+/** A package in a collection. */
+export interface CollectionPackageRow {
+  collection_id: number;
+  package_id: number;
+  position: number;
+  kind: 'task' | 'app';
+  /** 1: installed with the collection; 0: only offered. */
+  selected: number;
+  /** 0: installed from the collection without the online services it would connect by itself. */
+  connections: number;
+  /** Name of the software, for an `app`. */
+  brand: string | null;
+  /** JSON object: language code → the task in a few words, or what the software is for. */
+  labels: string;
 }
 
 export interface VersionRow {

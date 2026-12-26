@@ -23,6 +23,7 @@ import {
 } from './auth.js';
 import type {
   CatalogRow,
+  CollectionPackageRow,
   CollectionRow,
   Db,
   FileRow,
@@ -209,6 +210,24 @@ const RatingSchema = z
     count: z.number().int(),
   })
   .openapi('Rating');
+const ChoiceKind = z.enum(['task', 'app']).openapi({
+  description: '`task`: something to have done. `app`: the software to connect to.',
+});
+const ChoiceSchema = z
+  .object({
+    kind: ChoiceKind,
+    label: z.string().nullable().openapi({
+      description:
+        'The task in a few words, or what the software is for, in the language asked for with `lang`, English otherwise.',
+    }),
+    brand: z.string().nullable().openapi({ description: 'Name of the software, for an `app`.' }),
+    selected: z.boolean().openapi({ description: 'Installed with the collection; the others are offered.' }),
+    connections: z.boolean().openapi({
+      description:
+        'False: to install from the collection without the online services the package would connect by itself.',
+    }),
+  })
+  .openapi('CollectionChoice', { description: 'Place of a package in the collection asked for.' });
 const PackageSchema = z
   .object({
     id: z.number().int(),
@@ -272,6 +291,7 @@ const PackageSchema = z
     updatedAt: z
       .string()
       .openapi({ description: 'When its author last changed it, or a maintainer its entry in the catalog.' }),
+    choice: ChoiceSchema.optional().openapi({ description: 'Only in the list of a collection.' }),
   })
   .openapi('Package');
 const QualitySchema = z
@@ -415,7 +435,19 @@ const COLLECTION_ICONS = [
   'support',
   'search',
   'sparkles',
+  'cart',
+  'bank',
+  'video',
+  'phone',
+  'cloud',
+  'database',
+  'people',
+  'flask',
+  'checklist',
+  'building',
 ] as const;
+/** Groups of professions, in the order shown. */
+const COLLECTION_FAMILIES = ['run', 'sell', 'steer', 'create', 'build'] as const;
 const TranslationSchema = z.object({
   title: z.string().min(1).max(80),
   description: z.string().max(300).default(''),
@@ -441,13 +473,28 @@ const CollectionSchema = z
     packageCount: z
       .number()
       .int()
-      .openapi({ description: 'Published packages of the collection you can read.' }),
+      .openapi({ description: 'Published packages the collection installs, among those you can read.' }),
+    choiceCount: z.number().int().openapi({
+      description: 'The same, with the packages it only offers: at least `packageCount`.',
+    }),
+    appCount: z
+      .number()
+      .int()
+      .openapi({ description: 'Among `choiceCount`, those that connect to a software.' }),
+    family: z
+      .enum(COLLECTION_FAMILIES)
+      .nullable()
+      .openapi({ description: 'Group of professions it belongs to; null when it has none.' }),
     preview: z
       .array(z.object({ id: z.number().int(), name: z.string() }))
       .openapi({ description: 'The first packages of the collection.' }),
     webUrl: z.string().optional().openapi({ description: 'Page of the collection on the web site.' }),
   })
   .openapi('Collection');
+const ChoiceLabel = z.string().trim().min(1).max(120).optional();
+const ChoiceLabelsSchema = z
+  .object({ en: ChoiceLabel, fr: ChoiceLabel, es: ChoiceLabel, zh: ChoiceLabel, hi: ChoiceLabel })
+  .openapi({ description: 'The task in a few words, or what the software is for, in each language.' });
 const CollectionSlugParam = z.object({
   slug: z
     .string()
@@ -819,6 +866,22 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
       ...(webUrl ? { webUrl: `${webUrl}/packages/${pkg.id}` } : {}),
       createdAt: pkg.created_at,
       updatedAt: pkg.updated_at,
+    };
+  };
+  const collectionBySlug = (slug: string): CollectionRow | undefined =>
+    db.prepare('SELECT * FROM collections WHERE slug = ?').get(slug) as CollectionRow | undefined;
+  const membersOf = (collectionId: number): CollectionPackageRow[] =>
+    db
+      .prepare('SELECT * FROM collection_packages WHERE collection_id = ? ORDER BY position')
+      .all(collectionId) as CollectionPackageRow[];
+  const choiceDto = (m: CollectionPackageRow, lang?: Lang): z.infer<typeof ChoiceSchema> => {
+    const labels = JSON.parse(m.labels) as Partial<Record<string, string>>;
+    return {
+      kind: m.kind,
+      label: labels[lang ?? 'en'] ?? labels.en ?? null,
+      brand: m.brand,
+      selected: m.selected === 1,
+      connections: m.connections === 1,
     };
   };
   /** The published packages by name, with what the filters of the list look at. */
@@ -1639,7 +1702,10 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
             .string()
             .regex(/^[a-z0-9][a-z0-9-]{0,62}$/)
             .optional()
-            .openapi({ description: 'Keeps only the packages of this collection.' }),
+            .openapi({ description: 'Keeps only the packages that this collection installs.' }),
+          choices: z.enum(['selected', 'all']).default('selected').openapi({
+            description: '`all`: with `collection`, the packages it only offers too, after the others.',
+          }),
           sort: z
             .enum(['relevance', 'updated', 'name', 'stars', 'rating', 'trending', 'installs'])
             .default('relevance')
@@ -1670,21 +1736,15 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
       },
     }),
     (c) => {
-      const { q, tool, catalog, author, tag, featured, collection, sort, page, pageSize, lang } =
+      const { q, tool, catalog, author, tag, featured, collection, choices, sort, page, pageSize, lang } =
         c.req.valid('query');
       const translations = translationsIn(lang);
-      let order: Map<number, number> | undefined;
+      let order: Map<number, CollectionPackageRow> | undefined;
       if (collection) {
-        const col = db.prepare('SELECT id FROM collections WHERE slug = ?').get(collection) as
-          { id: number } | undefined;
+        const col = collectionBySlug(collection);
+        const members = col ? membersOf(col.id) : [];
         order = new Map(
-          col
-            ? (
-                db
-                  .prepare('SELECT package_id, position FROM collection_packages WHERE collection_id = ?')
-                  .all(col.id) as Array<{ package_id: number; position: number }>
-              ).map((r) => [r.package_id, r.position])
-            : [],
+          members.filter((m) => choices === 'all' || m.selected === 1).map((m) => [m.package_id, m]),
         );
       }
       const catalogs = (db.prepare('SELECT * FROM catalogs').all() as CatalogRow[]).filter(
@@ -1742,12 +1802,13 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
             (trend.get(b.id) ?? 0) - (trend.get(a.id) ?? 0) || starsOf(b) - starsOf(a) || byName(a, b),
         );
       } else if (sort === 'relevance' && terms.length === 0 && order)
-        rows.sort((a, b) => order.get(a.id)! - order.get(b.id)! || byName(a, b));
+        rows.sort((a, b) => order.get(a.id)!.position - order.get(b.id)!.position || byName(a, b));
       else if (sort === 'relevance' && (terms.length > 0 || rows.some((r) => r.featured === 1)))
         rows.sort((a, b) => score(b) - score(a) || starsOf(b) - starsOf(a) || byName(a, b));
-      const items = rows
-        .slice((page - 1) * pageSize, page * pageSize)
-        .map((r) => packageDto(r, slugById.get(r.catalog_id)!, { ratings, installs, translations }, lang));
+      const items = rows.slice((page - 1) * pageSize, page * pageSize).map((r) => ({
+        ...packageDto(r, slugById.get(r.catalog_id)!, { ratings, installs, translations }, lang),
+        ...(order ? { choice: choiceDto(order.get(r.id)!, lang) } : {}),
+      }));
       return c.json(
         {
           items,
@@ -3511,7 +3572,7 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
   const CollectionDetailSchema = CollectionSchema.extend({
     packages: z
       .array(z.object({ id: z.number().int(), name: z.string() }))
-      .openapi({ description: 'Published packages of the collection, in its order.' }),
+      .openapi({ description: 'Published packages the collection installs, in its order.' }),
   }).openapi('CollectionDetail');
   const collectionDto = (c: Context<Env>, row: CollectionRow): z.infer<typeof CollectionDetailSchema> => {
     const readable = new Set(
@@ -3519,15 +3580,17 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
         .filter((r) => allowed(c, 'package.read', r))
         .map((r) => r.id),
     );
-    const packages = (
+    const members = (
       db
         .prepare(
-          "SELECT p.id, p.name, p.catalog_id FROM collection_packages cp JOIN packages p ON p.id = cp.package_id WHERE cp.collection_id = ? AND p.status = 'published' ORDER BY cp.position, p.name",
+          "SELECT p.id, p.name, p.catalog_id, cp.kind, cp.selected FROM collection_packages cp JOIN packages p ON p.id = cp.package_id WHERE cp.collection_id = ? AND p.status = 'published' ORDER BY cp.position, p.name",
         )
-        .all(row.id) as Array<{ id: number; name: string; catalog_id: number }>
-    )
-      .filter((p) => readable.has(p.catalog_id))
-      .map(({ id, name }) => ({ id, name }));
+        .all(row.id) as Array<
+        { id: number; name: string; catalog_id: number } & Pick<CollectionPackageRow, 'kind' | 'selected'>
+      >
+    ).filter((p) => readable.has(p.catalog_id));
+    const named = (list: typeof members) => list.map(({ id, name }) => ({ id, name }));
+    const packages = named(members.filter((p) => p.selected === 1));
     return {
       slug: row.slug,
       title: row.title,
@@ -3538,7 +3601,12 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
         : 'sparkles',
       position: row.position,
       packageCount: packages.length,
-      preview: packages.slice(0, 4),
+      choiceCount: members.length,
+      appCount: members.filter((p) => p.kind === 'app').length,
+      family: (COLLECTION_FAMILIES as readonly (string | null)[]).includes(row.family)
+        ? (row.family as (typeof COLLECTION_FAMILIES)[number])
+        : null,
+      preview: (packages.length > 0 ? packages : named(members)).slice(0, 4),
       ...(webUrl ? { webUrl: `${webUrl}/collections/${row.slug}` } : {}),
       packages,
     };
@@ -3606,9 +3674,6 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
     },
   );
 
-  const collectionBySlug = (slug: string): CollectionRow | undefined =>
-    db.prepare('SELECT * FROM collections WHERE slug = ?').get(slug) as CollectionRow | undefined;
-
   app.openapi(
     createRoute({
       method: 'get',
@@ -3653,7 +3718,8 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
       path: '/api/v1/collections/{slug}',
       tags: ['Collections'],
       summary: 'Creates or replaces a collection (administrator)',
-      description: '`packages` lists the package ids in the order shown.',
+      description:
+        '`packages` lists the ids of the packages it installs, in the order shown. `choices` replaces it when the collection also offers packages, or says what each one is for. With `packages` alone, what the collection already says of its packages is kept, and so are the packages it offers.',
       security,
       request: {
         params: CollectionSlugParam,
@@ -3667,7 +3733,21 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
                 translations: TranslationsSchema.default({}),
                 icon: z.enum(COLLECTION_ICONS).default('sparkles'),
                 position: z.number().int().min(0).max(1000).default(0),
+                family: z.enum(COLLECTION_FAMILIES).nullable().optional(),
                 packages: z.array(z.number().int().positive()).max(200).default([]),
+                choices: z
+                  .array(
+                    z.object({
+                      id: z.number().int().positive(),
+                      kind: ChoiceKind.default('task'),
+                      labels: ChoiceLabelsSchema.default({}),
+                      brand: z.string().trim().min(1).max(60).nullable().default(null),
+                      selected: z.boolean().default(true),
+                      connections: z.boolean().default(true),
+                    }),
+                  )
+                  .max(200)
+                  .optional(),
               }),
             },
           },
@@ -3685,18 +3765,39 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
       require(c, 'collection.manage');
       const { slug } = c.req.valid('param');
       const body = c.req.valid('json');
-      const ids = [...new Set(body.packages)];
+      const before = collectionBySlug(slug);
+      const known = new Map((before ? membersOf(before.id) : []).map((m) => [m.package_id, m]));
+      type Member = Omit<CollectionPackageRow, 'collection_id' | 'position'>;
+      const members = new Map<number, Member>();
+      if (body.choices)
+        for (const x of body.choices)
+          members.set(x.id, {
+            package_id: x.id,
+            kind: x.kind,
+            selected: x.selected ? 1 : 0,
+            connections: x.connections ? 1 : 0,
+            brand: x.brand,
+            labels: JSON.stringify(x.labels),
+          });
+      else {
+        const plain = { kind: 'task' as const, connections: 1, brand: null, labels: '{}' };
+        for (const id of body.packages)
+          members.set(id, { ...(known.get(id) ?? plain), package_id: id, selected: 1 });
+        for (const m of known.values())
+          if (m.selected === 0 && !members.has(m.package_id)) members.set(m.package_id, m);
+      }
+      const ids = [...members.keys()];
       const unknown = ids.filter((id) => !db.prepare('SELECT 1 FROM packages WHERE id = ?').get(id));
       if (unknown.length > 0)
         throw new HttpError(422, 'UNKNOWN_PACKAGE', `unknown package ids: ${unknown.join(', ')}`);
       const now = new Date().toISOString();
       db.transaction(() => {
         db.prepare(
-          `INSERT INTO collections (slug, title, description, translations, icon, position, created_at, updated_at)
-           VALUES (@slug, @title, @description, @translations, @icon, @position, @now, @now)
+          `INSERT INTO collections (slug, title, description, translations, icon, position, family, created_at, updated_at)
+           VALUES (@slug, @title, @description, @translations, @icon, @position, @family, @now, @now)
            ON CONFLICT (slug) DO UPDATE SET title = excluded.title, description = excluded.description,
              translations = excluded.translations, icon = excluded.icon, position = excluded.position,
-             updated_at = excluded.updated_at`,
+             family = excluded.family, updated_at = excluded.updated_at`,
         ).run({
           slug,
           title: body.title.trim(),
@@ -3704,14 +3805,16 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
           translations: JSON.stringify(body.translations),
           icon: body.icon,
           position: body.position,
+          family: body.family === undefined ? (before?.family ?? null) : body.family,
           now,
         });
         const id = collectionBySlug(slug)!.id;
         db.prepare('DELETE FROM collection_packages WHERE collection_id = ?').run(id);
         const insert = db.prepare(
-          'INSERT INTO collection_packages (collection_id, package_id, position) VALUES (?, ?, ?)',
+          `INSERT INTO collection_packages (collection_id, package_id, position, kind, selected, connections, brand, labels)
+           VALUES (@id, @package_id, @position, @kind, @selected, @connections, @brand, @labels)`,
         );
-        ids.forEach((pkgId, i) => insert.run(id, pkgId, i));
+        [...members.values()].forEach((m, position) => insert.run({ ...m, id, position }));
       })();
       audit(c, 'collection.save', 'success', slug, { packages: ids.length });
       return c.json(collectionDto(c, collectionBySlug(slug)!), 200);

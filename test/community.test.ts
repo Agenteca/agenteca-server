@@ -235,6 +235,56 @@ describe('ratings and reviews', () => {
 });
 
 describe('collections', () => {
+  it('offer packages to add to the ones they install, and say what each one is for', async () => {
+    const { h, publish } = await setup();
+    const token = h.tokens.admin;
+    const demo = await publish(DEMO, h.tokens.editor);
+    const other = await publish(OTHER, h.tokens.editor, 'other-pack');
+    const body = {
+      title: 'Writing',
+      family: 'create',
+      choices: [
+        { id: demo.id, labels: { en: 'Write a letter', fr: 'Écrire une lettre' }, connections: false },
+        { id: other.id, kind: 'app', brand: 'Notes', labels: { en: 'Pages' }, selected: false },
+      ],
+    };
+    const saved = await h.call('PUT', '/api/v1/collections/writing', { token, body });
+    expect(saved.body).toMatchObject({
+      family: 'create',
+      packageCount: 1,
+      choiceCount: 2,
+      appCount: 1,
+      packages: [{ id: demo.id }],
+    });
+
+    // The clients that know nothing of the choice see an ordinary collection: what it installs.
+    const list = (query: string) => h.call('GET', `/api/v1/packages?collection=writing${query}`);
+    expect((await list('')).body.items.map((p: { id: number }) => p.id)).toEqual([demo.id]);
+    const all = (await list('&choices=all&lang=fr')).body.items;
+    expect(all.map((p: { choice: unknown }) => p.choice)).toEqual([
+      { kind: 'task', label: 'Écrire une lettre', brand: null, selected: true, connections: false },
+      { kind: 'app', label: 'Pages', brand: 'Notes', selected: false, connections: true },
+    ]);
+    expect((await h.call('GET', '/api/v1/packages')).body.items[0].choice).toBeUndefined();
+
+    // Saved again with ids alone, it keeps what it said, and what it offers.
+    const plain = { title: 'Writing', packages: [demo.id] };
+    expect((await h.call('PUT', '/api/v1/collections/writing', { token, body: plain })).body).toMatchObject({
+      family: 'create',
+      packageCount: 1,
+      choiceCount: 2,
+    });
+    expect((await list('&choices=all')).body.items[0].choice.label).toBe('Write a letter');
+    // With nothing installed by itself, its preview shows what it offers.
+    const none = { ...body, family: null, choices: [{ id: other.id, selected: false }] };
+    expect((await h.call('PUT', '/api/v1/collections/writing', { token, body: none })).body).toMatchObject({
+      family: null,
+      packageCount: 0,
+      choiceCount: 1,
+      preview: [{ id: other.id }],
+    });
+  });
+
   it('are managed by administrators and list their published packages in order', async () => {
     const { h, alice, publish } = await setup();
     const demo = await publish(DEMO, alice);

@@ -315,6 +315,9 @@
           "updatedAt": {
             "type": "string",
             "description": "When its author last changed it, or a maintainer its entry in the catalog."
+          },
+          "choice": {
+            "$ref": "#/components/schemas/CollectionChoice"
           }
         },
         "required": [
@@ -461,6 +464,49 @@
           "count"
         ],
         "description": "Ratings left by Agenteca accounts."
+      },
+      "CollectionChoice": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "task",
+              "app"
+            ],
+            "description": "`task`: something to have done. `app`: the software to connect to."
+          },
+          "label": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The task in a few words, or what the software is for, in the language asked for with `lang`, English otherwise."
+          },
+          "brand": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Name of the software, for an `app`."
+          },
+          "selected": {
+            "type": "boolean",
+            "description": "Installed with the collection; the others are offered."
+          },
+          "connections": {
+            "type": "boolean",
+            "description": "False: to install from the collection without the online services the package would connect by itself."
+          }
+        },
+        "required": [
+          "kind",
+          "label",
+          "brand",
+          "selected",
+          "connections"
+        ],
+        "description": "Only in the list of a collection."
       },
       "Preview": {
         "type": "object",
@@ -1327,7 +1373,17 @@
               "shield",
               "support",
               "search",
-              "sparkles"
+              "sparkles",
+              "cart",
+              "bank",
+              "video",
+              "phone",
+              "cloud",
+              "database",
+              "people",
+              "flask",
+              "checklist",
+              "building"
             ]
           },
           "position": {
@@ -1335,7 +1391,30 @@
           },
           "packageCount": {
             "type": "integer",
-            "description": "Published packages of the collection you can read."
+            "description": "Published packages the collection installs, among those you can read."
+          },
+          "choiceCount": {
+            "type": "integer",
+            "description": "The same, with the packages it only offers: at least `packageCount`."
+          },
+          "appCount": {
+            "type": "integer",
+            "description": "Among `choiceCount`, those that connect to a software."
+          },
+          "family": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "run",
+              "sell",
+              "steer",
+              "create",
+              "build",
+              null
+            ],
+            "description": "Group of professions it belongs to; null when it has none."
           },
           "preview": {
             "type": "array",
@@ -1369,6 +1448,9 @@
           "icon",
           "position",
           "packageCount",
+          "choiceCount",
+          "appCount",
+          "family",
           "preview"
         ]
       },
@@ -1475,7 +1557,7 @@
                     "name"
                   ]
                 },
-                "description": "Published packages of the collection, in its order."
+                "description": "Published packages the collection installs, in its order."
               }
             },
             "required": [
@@ -2676,11 +2758,26 @@
             "schema": {
               "type": "string",
               "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
-              "description": "Keeps only the packages of this collection."
+              "description": "Keeps only the packages that this collection installs."
             },
             "required": false,
-            "description": "Keeps only the packages of this collection.",
+            "description": "Keeps only the packages that this collection installs.",
             "name": "collection",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "enum": [
+                "selected",
+                "all"
+              ],
+              "default": "selected",
+              "description": "`all`: with `collection`, the packages it only offers too, after the others."
+            },
+            "required": false,
+            "description": "`all`: with `collection`, the packages it only offers too, after the others.",
+            "name": "choices",
             "in": "query"
           },
           {
@@ -6134,7 +6231,7 @@
           "Collections"
         ],
         "summary": "Creates or replaces a collection (administrator)",
-        "description": "`packages` lists the package ids in the order shown.",
+        "description": "`packages` lists the ids of the packages it installs, in the order shown. `choices` replaces it when the collection also offers packages, or says what each one is for. With `packages` alone, what the collection already says of its packages is kept, and so are the packages it offers.",
         "security": [
           {
             "bearerAuth": []
@@ -6186,7 +6283,17 @@
                       "shield",
                       "support",
                       "search",
-                      "sparkles"
+                      "sparkles",
+                      "cart",
+                      "bank",
+                      "video",
+                      "phone",
+                      "cloud",
+                      "database",
+                      "people",
+                      "flask",
+                      "checklist",
+                      "building"
                     ],
                     "default": "sparkles"
                   },
@@ -6196,6 +6303,20 @@
                     "maximum": 1000,
                     "default": 0
                   },
+                  "family": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "enum": [
+                      "run",
+                      "sell",
+                      "steer",
+                      "create",
+                      "build",
+                      null
+                    ]
+                  },
                   "packages": {
                     "type": "array",
                     "items": {
@@ -6204,6 +6325,80 @@
                     },
                     "maxItems": 200,
                     "default": []
+                  },
+                  "choices": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "id": {
+                          "type": "integer",
+                          "exclusiveMinimum": 0
+                        },
+                        "kind": {
+                          "type": "string",
+                          "enum": [
+                            "task",
+                            "app"
+                          ],
+                          "default": "task",
+                          "description": "`task`: something to have done. `app`: the software to connect to."
+                        },
+                        "labels": {
+                          "type": "object",
+                          "properties": {
+                            "en": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 120
+                            },
+                            "fr": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 120
+                            },
+                            "es": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 120
+                            },
+                            "zh": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 120
+                            },
+                            "hi": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 120
+                            }
+                          },
+                          "default": {},
+                          "description": "The task in a few words, or what the software is for, in each language."
+                        },
+                        "brand": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "minLength": 1,
+                          "maxLength": 60,
+                          "default": null
+                        },
+                        "selected": {
+                          "type": "boolean",
+                          "default": true
+                        },
+                        "connections": {
+                          "type": "boolean",
+                          "default": true
+                        }
+                      },
+                      "required": [
+                        "id"
+                      ]
+                    },
+                    "maxItems": 200
                   }
                 },
                 "required": [

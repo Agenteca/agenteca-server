@@ -33,6 +33,7 @@ This project follows [Semantic Versioning](https://semver.org/) and the
 
 ### Added
 
+- Collections (packs) hold a choice for each package: a task or a software to connect to (`kind`), a label in five languages, the name of the software, whether it is ticked by default (`selected`) and whether its online services are connected (`connections`). `PUT /api/v1/collections/{slug}` takes `choices` and `family`; the lists give `choiceCount`, `appCount` and `family`. `GET /api/v1/packages?collection=…` still gives the ticked ones only, and all of them with `choices=all`. Ten more icons. Migration 13.
 - `webUrl` on the collections, when the server knows the address of the site.
 - MCP server: `catalog_packs` shows the packs by profession, then the extensions of one, with the command that installs them all. In the assistants that show MCP Apps (Claude, ChatGPT), it opens a page in the conversation (`app/packs.html`), in the language and the theme of the assistant: the user ticks extensions, then installs them with Agenteca. The others get the same as text. The page asks for no network access. The three other tools are unchanged.
 - Clear names: `title` on every package (« Create and edit Word documents » for docx), in the language asked for with `lang`, English otherwise. `GET` and `PUT /api/v1/packages/{id}/titles` (maintainer or editor), searched in every language, given by the MCP tools `catalog_search` and `package_info`. Migration 10 adds the table.
