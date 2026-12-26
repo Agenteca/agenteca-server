@@ -5,6 +5,10 @@ This project follows [Semantic Versioning](https://semver.org/) and the
 
 ## [Unreleased]
 
+### Fixed
+
+- A package in a GitLab subgroup, in Azure DevOps or on a Bitbucket server can be added: the address was cut after two names. Its source is kept in a form that says where the repository ends.
+
 ### Changed
 
 - A translated description stays when its author changes a few words of a long text (at most one word in ten, and none that turns the sentence around, like "not" or "deprecated"). One name added to the list of AWS services put the page back into English for everyone. The text a translation was made from is now kept (migration 12).

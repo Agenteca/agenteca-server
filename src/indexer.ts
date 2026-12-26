@@ -13,6 +13,7 @@ import {
   repoLocation,
   revParse,
   scanFiles,
+  settleRepository,
   sha256Hex,
   SUPPORTED_TARGETS,
   versionsFromTags,
@@ -94,8 +95,11 @@ export function parseSource(source: string): { ref: DepRef; base: string } {
       'SOURCE_INVALID',
       'the source must be a git repository (owner/repo or URL), not a local path',
     );
-  const { ref: _ref, ...rest } = ref;
-  return { ref, base: canonicalDepString(rest) };
+  return { ref, base: baseOf(ref) };
+}
+
+function baseOf({ ref: _ref, ...rest }: DepRef): string {
+  return canonicalDepString(rest);
 }
 
 const README = /^readme(\.md|\.markdown)?$/i;
@@ -317,13 +321,14 @@ export async function inspectSource(source: string, opts: IndexerOptions = {}): 
 const beingRead = new Map<string, Promise<Inspection>>();
 
 async function readSource(source: string, opts: IndexerOptions): Promise<Inspection> {
-  const { ref, base } = parseSource(source);
+  const { ref } = parseSource(source);
   const ctx = indexerContext(opts.env);
-  const shortName = ref.virtualPath ? ref.virtualPath.split('/').pop()! : ref.repo!;
   await assertRoom(ctx.git.cacheDir, opts.minFreeBytes);
 
   let refs;
   try {
+    // In a subgroup of GitLab, the address alone does not say where the repository ends.
+    await settleRepository(ref, ctx.git);
     refs = await lsRemote(repoLocation(ref, ctx.git));
   } catch (e) {
     throw new IndexError(
@@ -332,6 +337,8 @@ async function readSource(source: string, opts: IndexerOptions): Promise<Inspect
       `repository unreachable: ${e instanceof Error ? e.message : String(e)}`,
     );
   }
+  const base = baseOf(ref);
+  const shortName = ref.virtualPath ? ref.virtualPath.split('/').pop()! : ref.repo!;
   const tagged = versionsFromTags(refs.tags.keys(), shortName);
   const ordered = semver.rsort([...tagged.keys()]).filter((v) => semver.prerelease(v) === null);
   const targets: Array<{ version: string; ref: string | undefined }> = ordered
