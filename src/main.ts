@@ -6,11 +6,12 @@ import { mkdirSync } from 'node:fs';
 import path from 'node:path';
 import { createApp } from './app.js';
 import { bootstrapAdmin } from './auth.js';
-import { openDb } from './db.js';
+import { type Db, openDb } from './db.js';
 import { loadExtensions } from './extensions.js';
 import { GitHubStars } from './github.js';
 import { removeUnfinishedCopies } from './indexer.js';
 import { startRefreshLoop } from './refresh.js';
+import { type SpacesOptions, SecretBox, SpaceReader, startSpaceLoop } from './spaces/index.js';
 import { perMinute } from './throttle.js';
 
 /**
@@ -22,7 +23,11 @@ import { perMinute } from './throttle.js';
  *   AGENTECA_REFRESH_HOURS (6; 0 turns the automatic refresh off),
  *   AGENTECA_TRUST_PROXY (1 behind one reverse proxy: the caller address is the last X-Forwarded-For entry),
  *   AGENTECA_RATE_PER_MINUTE (1200; behind the proxy, requests one address can send per minute; 0: no limit),
- *   AGENTECA_OPENAI_APPS_CHALLENGE (domain-verification token of the OpenAI plugin directory).
+ *   AGENTECA_OPENAI_APPS_CHALLENGE (domain-verification token of the OpenAI plugin directory),
+ *   AGENTECA_SPACES (private spaces of companies: `off` by default, `admins` when only the administrators
+ *   create them, `on` for everyone), AGENTECA_SPACE_KEY_FILE (secret that encrypts the reading keys;
+ *   <data>/space.key by default, created at the first start and to be saved apart from the database),
+ *   AGENTECA_SPACES_PRIVATE_NETWORK (1 to read a git of the local network, for a server inside a company).
  */
 async function main(): Promise<void> {
   const dataDir = path.resolve(process.env.AGENTECA_DATA_DIR ?? './data');
@@ -59,6 +64,7 @@ async function main(): Promise<void> {
     ...(process.env.AGENTECA_GITHUB_TOKEN ? { token: process.env.AGENTECA_GITHUB_TOKEN } : {}),
     ...(clientId && clientSecret ? { clientId, clientSecret } : {}),
   });
+  const spaces = await privateSpaces(db, dataDir);
   const trustProxy = process.env.AGENTECA_TRUST_PROXY === '1';
   // The last address is the one the proxy saw; earlier ones are sent by the client and can be forged.
   const forwarded = (c: Context): string | undefined =>
@@ -68,6 +74,7 @@ async function main(): Promise<void> {
     extensions,
     indexer,
     stars,
+    ...(spaces ? { spaces } : {}),
     visitorAddress: forwarded,
     limits: { requestsPerMinute: perMinute(process.env.AGENTECA_RATE_PER_MINUTE) },
     // Used in memory only, so that one computer counts once a day in the install counts.
@@ -103,6 +110,10 @@ async function main(): Promise<void> {
     refreshHours > 0
       ? startRefreshLoop(db, indexer, refreshHours * 60 * 60 * 1000, undefined, stars)
       : () => undefined;
+  const stopSpaces =
+    spaces && refreshHours > 0
+      ? startSpaceLoop(spaces.reader, refreshHours * 60 * 60 * 1000)
+      : () => undefined;
   const port = Number(process.env.PORT ?? 8080);
   const hostname = process.env.HOST ?? '0.0.0.0';
   const server = serve({ fetch: app.fetch, port, hostname }, () => {
@@ -113,6 +124,7 @@ async function main(): Promise<void> {
   });
   const stop = (): void => {
     stopRefresh();
+    stopSpaces();
     server.close(() => {
       db.close();
       process.exit(0);
@@ -120,6 +132,25 @@ async function main(): Promise<void> {
   };
   process.on('SIGINT', stop);
   process.on('SIGTERM', stop);
+}
+
+/** Private spaces, when this server has them. */
+async function privateSpaces(db: Db, dataDir: string): Promise<SpacesOptions | undefined> {
+  const value = process.env.AGENTECA_SPACES || 'off';
+  if (value === 'off') return undefined;
+  if (value !== 'admins' && value !== 'on')
+    throw new Error('AGENTECA_SPACES must be "off", "admins" or "on"');
+  const secrets = SecretBox.fromFile(process.env.AGENTECA_SPACE_KEY_FILE || path.join(dataDir, 'space.key'));
+  const rules = { allowPrivate: process.env.AGENTECA_SPACES_PRIVATE_NETWORK === '1' };
+  const reader = new SpaceReader({
+    db,
+    secrets,
+    rules,
+    workDir: path.join(dataDir, 'spaces'),
+    log: (line) => process.stdout.write(`${line}\n`),
+  });
+  await reader.clean();
+  return { creation: value === 'on' ? 'everyone' : 'admins', secrets, reader, rules };
 }
 
 main().catch((e: unknown) => {

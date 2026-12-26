@@ -66,6 +66,8 @@ services:
       AGENTECA_ADMIN_GITHUB: ${AGENTECA_ADMIN_GITHUB:-}
       AGENTECA_GITHUB_TOKEN: ${AGENTECA_GITHUB_TOKEN:-}
       AGENTECA_REFRESH_HOURS: ${AGENTECA_REFRESH_HOURS:-6}
+      # Private spaces of companies: off, admins or on.
+      AGENTECA_SPACES: ${AGENTECA_SPACES:-off}
       # Domain verification of the OpenAI plugin directory (token shown in its dashboard).
       AGENTECA_OPENAI_APPS_CHALLENGE: ${AGENTECA_OPENAI_APPS_CHALLENGE:-}
     volumes:

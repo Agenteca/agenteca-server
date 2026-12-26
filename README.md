@@ -53,6 +53,9 @@ On first start, the server creates an administrator account. Without `AGENTECA_A
 | `AGENTECA_OPENAI_APPS_CHALLENGE`                             | none                         | Domain-verification token of the OpenAI plugin directory, served as plain text at `/.well-known/openai-apps-challenge`                                                                                           |
 | `AGENTECA_TRUST_PROXY`                                       | none                         | `1` behind one reverse proxy: the caller address (used in memory only, for the install counts and the limit below) is the last `X-Forwarded-For` entry                                                           |
 | `AGENTECA_RATE_PER_MINUTE`                                   | `1200`                       | Behind the proxy (`AGENTECA_TRUST_PROXY`), requests one address can send per minute, a quarter of them at once; `0`: no limit. Ten times more on `/mcp`; editors and administrators are not limited              |
+| `AGENTECA_SPACES`                                            | `off`                        | Private spaces of companies: `off`, `admins` (only the administrators of the server create them) or `on` (anyone signed in does)                                                                                 |
+| `AGENTECA_SPACE_KEY_FILE`                                    | `<data>/space.key`           | Secret that encrypts the reading keys of the private spaces, written at the first start. **Save it apart from the database**: without it, every key has to be given again                                        |
+| `AGENTECA_SPACES_PRIVATE_NETWORK`                            | none                         | `1` lets the private spaces read a git server of the local network, for a server installed inside a company. Never on a public server: anyone who creates a space could reach your network                       |
 
 Put the server behind a TLS proxy: it does not handle HTTPS itself, and tokens travel in the `Authorization` header.
 
@@ -133,6 +136,18 @@ Anyone signed in can **report** a package. Administrators review reports (`GET /
 New version tags are picked up every `AGENTECA_REFRESH_HOURS` hours, or at once with `POST /api/v1/packages/{id}/refresh`. A new version that the scan blocks is not published: the previous one stays the latest, and its files stay readable only by the maintainers.
 
 A catalog is **public** (readable without an account) or **private**. In a private catalog, only its members and the administrators have a role; for everyone else, it cannot be told apart from a missing catalog (404 answer).
+
+## Private spaces of companies
+
+A space shows the people of a company the extensions that its own GitLab or Bitbucket repositories contain (`AGENTECA_SPACES`). It is apart from the catalogs: its own tables and its own routes (`/api/v1/spaces`), so that no public list, search, export or MCP answer can reach it, and the administrators of the server have no access to it either.
+
+- An administrator of the space links a repository or a whole group with a **reading key** made on GitLab or Bitbucket. The key is tried first, and refused when the host says that it could write. It is kept encrypted (AES-256-GCM) and never given back, not even in part.
+- The repositories are read when they are linked, every `AGENTECA_REFRESH_HOURS` hours, and on demand. The copy is erased after each reading: the database keeps the names, the descriptions, the list of the files and what the security check found, never their text.
+- What is found is seen by the administrators of the space only, until they show it to everyone. What the security check blocks is never shown.
+- People join with an invitation link that works once, for seven days. Only its fingerprint is kept.
+- Reading from a session or an API token; managing a space from a session only.
+- Limits: 3 spaces per account, 20 linked addresses, 300 repositories per address, 200 extensions per repository, 500 people.
+- The server only calls public addresses over HTTPS, checked again at each connection, unless `AGENTECA_SPACES_PRIVATE_NETWORK` is set.
 
 ## Export to native marketplaces
 

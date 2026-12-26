@@ -262,6 +262,84 @@ export const MIGRATIONS: string[] = [
   ALTER TABLE collection_packages ADD COLUMN brand TEXT;
   ALTER TABLE collection_packages ADD COLUMN labels TEXT NOT NULL DEFAULT '{}';
   `,
+  // 14: Private spaces of companies: the repositories they link, the extensions found in them, their
+  // people. Kept apart from the catalogs: no route of the public catalog reads these tables.
+  `
+  CREATE TABLE spaces (
+    id INTEGER PRIMARY KEY,
+    slug TEXT NOT NULL UNIQUE,
+    name TEXT NOT NULL,
+    created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    created_at TEXT NOT NULL
+  );
+  CREATE TABLE space_members (
+    space_id INTEGER NOT NULL REFERENCES spaces(id) ON DELETE CASCADE,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    role TEXT NOT NULL CHECK (role IN ('admin','member')),
+    joined_at TEXT NOT NULL,
+    PRIMARY KEY (space_id, user_id)
+  );
+  CREATE INDEX idx_space_members_user ON space_members(user_id);
+  CREATE TABLE space_invitations (
+    id INTEGER PRIMARY KEY,
+    space_id INTEGER NOT NULL REFERENCES spaces(id) ON DELETE CASCADE,
+    token_hash TEXT NOT NULL UNIQUE,
+    role TEXT NOT NULL CHECK (role IN ('admin','member')),
+    note TEXT,
+    created_by INTEGER REFERENCES users(id) ON DELETE CASCADE,
+    created_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL
+  );
+  CREATE TABLE space_sources (
+    id INTEGER PRIMARY KEY,
+    space_id INTEGER NOT NULL REFERENCES spaces(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL,
+    base TEXT NOT NULL,
+    path TEXT NOT NULL,
+    sealed_key TEXT NOT NULL,
+    key_can_write INTEGER,
+    key_expires_at TEXT,
+    show_new INTEGER NOT NULL DEFAULT 0,
+    problem TEXT,
+    truncated INTEGER NOT NULL DEFAULT 0,
+    read_at TEXT,
+    created_at TEXT NOT NULL,
+    UNIQUE (space_id, base, path)
+  );
+  CREATE TABLE space_repositories (
+    id INTEGER PRIMARY KEY,
+    source_id INTEGER NOT NULL REFERENCES space_sources(id) ON DELETE CASCADE,
+    path TEXT NOT NULL,
+    web_url TEXT NOT NULL,
+    commit_sha TEXT,
+    reader INTEGER,
+    problem TEXT,
+    unread TEXT NOT NULL DEFAULT '[]',
+    truncated INTEGER NOT NULL DEFAULT 0,
+    read_at TEXT,
+    UNIQUE (source_id, path)
+  );
+  CREATE TABLE space_extensions (
+    id INTEGER PRIMARY KEY,
+    repository_id INTEGER NOT NULL REFERENCES space_repositories(id) ON DELETE CASCADE,
+    folder TEXT NOT NULL,
+    name TEXT NOT NULL,
+    description TEXT,
+    license TEXT,
+    version TEXT,
+    tools TEXT NOT NULL,
+    native_plugin INTEGER NOT NULL,
+    summary TEXT NOT NULL,
+    files TEXT NOT NULL,
+    findings TEXT NOT NULL,
+    scan_blocked INTEGER NOT NULL,
+    fingerprint TEXT NOT NULL,
+    shown INTEGER NOT NULL,
+    found_at TEXT NOT NULL,
+    changed_at TEXT NOT NULL,
+    UNIQUE (repository_id, folder)
+  );
+  `,
 ];
 
 /** Opens the database (file or `:memory:`) and applies the missing migrations. */
@@ -439,4 +517,87 @@ export interface UserRow {
   github_login: string | null;
   display_name: string | null;
   avatar_url: string | null;
+}
+
+/** Private space of a company. */
+export interface SpaceRow {
+  id: number;
+  slug: string;
+  name: string;
+  created_by: number | null;
+  created_at: string;
+}
+
+/** `admin`: links repositories, chooses what is shown, invites. `member`: sees what is shown. */
+export type SpaceRole = 'admin' | 'member';
+
+export interface SpaceInvitationRow {
+  id: number;
+  space_id: number;
+  /** Only the hash of the link is kept: it is shown once, when it is made. */
+  token_hash: string;
+  role: SpaceRole;
+  /** Who it is for, in the words of the person who made it. */
+  note: string | null;
+  created_by: number | null;
+  created_at: string;
+  expires_at: string;
+}
+
+/** A repository, or a group of repositories, that a space reads. */
+export interface SpaceSourceRow {
+  id: number;
+  space_id: number;
+  kind: 'gitlab' | 'bitbucket' | 'bitbucket-server';
+  base: string;
+  path: string;
+  /** Reading key, encrypted (see `SecretBox`). */
+  sealed_key: string;
+  /** Null when the host does not say. */
+  key_can_write: number | null;
+  key_expires_at: string | null;
+  /** 1: the extensions found from now on are shown to the whole space at once. */
+  show_new: number;
+  /** Why the last reading failed (`SourceProblem`). */
+  problem: string | null;
+  truncated: number;
+  read_at: string | null;
+  created_at: string;
+}
+
+export interface SpaceRepositoryRow {
+  id: number;
+  source_id: number;
+  path: string;
+  web_url: string;
+  /** Commit read last. */
+  commit_sha: string | null;
+  /** Version of the reading rules used: another one reads the same commit again. */
+  reader: number | null;
+  problem: string | null;
+  /** JSON array: folders that look like an extension and could not be read. */
+  unread: string;
+  truncated: number;
+  read_at: string | null;
+}
+
+export interface SpaceExtensionRow {
+  id: number;
+  repository_id: number;
+  folder: string;
+  name: string;
+  description: string | null;
+  license: string | null;
+  version: string | null;
+  tools: string;
+  native_plugin: number;
+  summary: string;
+  files: string;
+  findings: string;
+  scan_blocked: number;
+  fingerprint: string;
+  /** 1: the members see it, unless the security scan blocks it. */
+  shown: number;
+  found_at: string;
+  changed_at: string;
 }

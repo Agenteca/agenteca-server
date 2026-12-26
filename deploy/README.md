@@ -6,11 +6,11 @@ One small Linux server runs everything: Caddy (HTTPS), the API server and the we
 
 Point the domain and its `www` form at the server:
 
-| Name | Type | Value |
-|---|---|---|
-| `@` | `A` | IPv4 address of the server |
-| `@` | `AAAA` | IPv6 address of the server (if it has one) |
-| `www` | `CNAME` | the domain itself |
+| Name  | Type    | Value                                      |
+| ----- | ------- | ------------------------------------------ |
+| `@`   | `A`     | IPv4 address of the server                 |
+| `@`   | `AAAA`  | IPv6 address of the server (if it has one) |
+| `www` | `CNAME` | the domain itself                          |
 
 Caddy asks Let's Encrypt for the certificates on first start: the records must already resolve.
 
@@ -71,6 +71,14 @@ Daily copy of the database at 3:15, kept 14 days (`crontab -e`):
 ```
 
 The folder must exist and belong to the user: `sudo mkdir -p /var/backups/agenteca && sudo chown "$USER" /var/backups/agenteca`.
+
+The keys that read the repositories of the private spaces are encrypted in the database with a secret that the copies leave out on purpose: a stolen copy does not give them. If you turn the spaces on (`AGENTECA_SPACES`), save this secret once, somewhere else than the copies:
+
+```bash
+docker compose cp server:/data/space.key ./space.key
+```
+
+Without it, a restored database asks for every reading key again; nothing else is lost.
 
 ## 6. Update
 

@@ -82,6 +82,20 @@ import {
   repositoryOf,
   RepositoryReader,
 } from './repository.js';
+import { HttpError } from './http-error.js';
+import { hasSpaces, leaveSpaces, mountSpaces, type SpacesOptions } from './spaces/routes.js';
+import {
+  ContentCountsSchema,
+  ContentsSchema,
+  type Env,
+  errors,
+  FindingSchema,
+  json,
+  OwnerSchema,
+  RoleSchema,
+  security,
+  ToolSchema,
+} from './schemas.js';
 
 export const API_VERSION = '0.2.0';
 
@@ -99,6 +113,8 @@ export interface AppOptions {
   openaiAppsChallenge?: string;
   /** Reads the GitHub stars of a package when it is added or refreshed. */
   stars?: GitHubStars;
+  /** Private spaces of companies. Without it, this server has none. */
+  spaces?: SpacesOptions;
   /**
    * Network address of the caller of a request. Install reports use it in memory only, to count
    * one computer once a day; it is never written. Absent: every caller shares one address.
@@ -126,40 +142,8 @@ export interface AppOptions {
   };
 }
 
-class HttpError extends Error {
-  constructor(
-    readonly status: 400 | 401 | 403 | 404 | 409 | 413 | 422 | 429 | 502,
-    readonly code: string,
-    message: string,
-  ) {
-    super(message);
-  }
-}
-
 // --- Schemas ---------------------------------------------------------------
 
-const ErrorSchema = z.object({ error: z.object({ code: z.string(), message: z.string() }) }).openapi('Error');
-const RoleSchema = z.enum(['admin', 'editor', 'reader']).openapi('Role');
-const ToolSchema = z
-  .enum([
-    'claude',
-    'codex',
-    'copilot',
-    'cursor',
-    'opencode',
-    'antigravity',
-    'codebuddy',
-    'deepseek',
-    'gemini',
-    'junie',
-    'kimi',
-    'mistral',
-    'qoder',
-    'qwen',
-    'trae',
-    'zcode',
-  ])
-  .openapi('Tool');
 /** Tools that have a native marketplace format Agenteca can export. */
 const MarketplaceFormatSchema = z.enum(['claude', 'codex', 'copilot', 'cursor']).openapi('MarketplaceFormat');
 const UserSchema = z
@@ -179,19 +163,6 @@ const PackageStatusSchema = z.enum(['published', 'pending', 'blocked', 'removed'
   description:
     '`published`: visible to everyone. `pending`: waiting for a validation. `blocked`: no version passes the security scan. `removed`: taken down by a moderator. Only maintainers and editors see the last three.',
 });
-const OwnerSchema = z
-  .object({ login: z.string().nullable(), name: z.string().nullable(), avatarUrl: z.string().nullable() })
-  .openapi('Owner');
-const ContentCountsSchema = z
-  .object({
-    skills: z.number().int(),
-    agents: z.number().int(),
-    commands: z.number().int(),
-    instructions: z.number().int(),
-    hooks: z.number().int(),
-    mcpServers: z.number().int(),
-  })
-  .openapi('ContentCounts');
 const CatalogSchema = z
   .object({
     slug: z.string(),
@@ -311,16 +282,6 @@ const QualitySchema = z
   .openapi('Quality', {
     description: 'What makes a package easy to trust and to install, shown to its maintainer. Not a ranking.',
   });
-const FindingSchema = z
-  .object({
-    ruleId: z.string(),
-    severity: z.enum(['critical', 'warning', 'info']),
-    path: z.string(),
-    line: z.number().int(),
-    column: z.number().int(),
-    message: z.string(),
-  })
-  .openapi('Finding');
 const VersionSchema = z
   .object({
     version: z.string(),
@@ -332,24 +293,6 @@ const VersionSchema = z
     indexedAt: z.string(),
   })
   .openapi('Version');
-const ContentsSchema = z.object({
-  skills: z.array(
-    z.object({ name: z.string(), description: z.string().optional(), files: z.array(z.string()) }),
-  ),
-  agents: z.array(z.string()),
-  commands: z.array(z.string()),
-  instructions: z.array(z.string()),
-  hooks: z.array(z.object({ name: z.string(), events: z.array(z.string()) })),
-  mcpServers: z.array(
-    z.object({
-      name: z.string(),
-      transport: z.string().optional(),
-      command: z.string().optional(),
-      args: z.array(z.string()).optional(),
-      url: z.string().optional(),
-    }),
-  ),
-});
 const VersionDetailSchema = VersionSchema.extend({
   contents: ContentsSchema,
   files: z.array(
@@ -526,21 +469,6 @@ const TokenSchema = z
   })
   .openapi('Token');
 
-const json = <T extends z.ZodTypeAny>(schema: T, description: string) => ({
-  content: { 'application/json': { schema } },
-  description,
-});
-const errors = {
-  400: json(ErrorSchema, 'Invalid request'),
-  401: json(ErrorSchema, 'Authentication required'),
-  429: json(ErrorSchema, 'Too many requests'),
-  502: json(ErrorSchema, 'GitHub unavailable'),
-  403: json(ErrorSchema, 'Insufficient rights'),
-  404: json(ErrorSchema, 'Not found'),
-  409: json(ErrorSchema, 'Conflict'),
-  422: json(ErrorSchema, 'Unprocessable content'),
-};
-const security = [{ bearerAuth: [] }];
 const IdParam = z.object({
   id: z.coerce
     .number()
@@ -555,7 +483,6 @@ const SlugParam = z.object({
     .openapi({ param: { name: 'slug', in: 'path' }, example: 'default' }),
 });
 
-type Env = { Variables: { user: User | null; tokenHash: string | undefined } };
 type PackageDto = z.infer<typeof PackageSchema>;
 /** Languages of the site, in which the catalog may translate the descriptions. */
 const TRANSLATED_LANGUAGES = ['fr', 'es', 'zh', 'hi'] as const;
@@ -1225,9 +1152,22 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
       tags: ['Accounts'],
       summary: 'Current user',
       security,
-      responses: { 200: json(UserSchema, 'User'), 401: errors[401] },
+      responses: {
+        200: json(
+          UserSchema.extend({
+            spaces: z.boolean().openapi({
+              description: 'Whether you are in a private space, or can create one on this server.',
+            }),
+          }),
+          'User',
+        ),
+        401: errors[401],
+      },
     }),
-    (c) => c.json(userDto(currentUser(c)), 200),
+    (c) => {
+      const user = currentUser(c);
+      return c.json({ ...userDto(user), spaces: hasSpaces(db, options.spaces, user) }, 200);
+    },
   );
 
   app.openapi(
@@ -1237,7 +1177,7 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
       tags: ['Accounts'],
       summary: 'Deletes the current account',
       description:
-        'Only from a signed-in session, never with an API token. Deletes the account, its sessions and API tokens, its reviews and its catalog memberships; its reports stay, without it. The packages it added stay in the catalog without a maintainer, unless `deletePackages` is `true` (packages taken down by a moderator always stay). The only administrator cannot delete their account.',
+        'Only from a signed-in session, never with an API token. Deletes the account, its sessions and API tokens, its reviews and its catalog memberships; its reports stay, without it. The packages it added stay in the catalog without a maintainer, unless `deletePackages` is `true` (packages taken down by a moderator always stay). A private space where it is alone is deleted with it. The only administrator, of the server or of a private space that has other people, cannot delete their account.',
       security,
       request: {
         query: z.object({
@@ -1280,6 +1220,13 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
           'LAST_ADMIN',
           'the only administrator cannot delete their account: make someone else an administrator first',
         );
+      const spaces = leaveSpaces(db, user.id);
+      if (spaces.needsAdmin.length > 0)
+        throw new HttpError(
+          409,
+          'SPACE_NEEDS_ADMIN',
+          `other people use a private space that only you manage (${spaces.needsAdmin.join(', ')}): name another administrator or delete it first`,
+        );
       const owned = db
         .prepare('SELECT id, status FROM packages WHERE owner_user_id = ?')
         .all(user.id) as Array<{
@@ -1295,6 +1242,7 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
       audit(c, 'account.delete', 'success', user.login ?? user.email, { deletedPackages: removed.length });
       db.transaction(() => {
         for (const p of removed) db.prepare('DELETE FROM packages WHERE id = ?').run(p.id);
+        for (const id of spaces.remove) db.prepare('DELETE FROM spaces WHERE id = ?').run(id);
         // Tokens, reviews and memberships go with the account; reports and packages lose their link to it.
         db.prepare('DELETE FROM users WHERE id = ?').run(user.id);
       })();
@@ -2748,6 +2696,7 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
               })
               .nullable(),
             password: z.boolean(),
+            spaces: z.boolean().openapi({ description: 'This server has private spaces for companies.' }),
           }),
           'Sign-in methods',
         ),
@@ -2765,6 +2714,7 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
               }
             : null,
           password: true,
+          spaces: options.spaces !== undefined,
         },
         200,
       ),
@@ -3877,6 +3827,7 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
       ? c.text(options.openaiAppsChallenge)
       : c.json({ error: { code: 'NOT_FOUND', message: 'No challenge configured.' } }, 404),
   );
+  mountSpaces(app, { db, spaces: options.spaces, currentUser, audit });
   for (const p of ext.provisioning) p.mount(app);
   return app;
 }

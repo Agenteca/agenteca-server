@@ -7,3 +7,4 @@ export * from './github.js';
 export * from './refresh.js';
 export * from './repository.js';
 export * from './stats.js';
+export * from './spaces/index.js';
