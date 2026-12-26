@@ -12,7 +12,7 @@ This project follows [Semantic Versioning](https://semver.org/) and the
 ### Changed
 
 - A translated description stays when its author changes a few words of a long text (at most one word in ten, and none that turns the sentence around, like "not" or "deprecated"). One name added to the list of AWS services put the page back into English for everyone. The text a translation was made from is now kept (migration 12).
-- The skill served to OpenCode (`/opencode/skills/`) runs `@agenteca/cli` 0.8.6: `update` and `remove` accept the names of the catalog. It also shows and installs the packs.
+- The skill served to OpenCode (`/opencode/skills/`) runs `@agenteca/cli` 0.10.0: `update` and `remove` accept the names of the catalog. It also shows and installs the packs.
 - The list and the search of the packages answer about ten times as many requests: the words to search, the ratings, the installs and the translations are kept in memory until the database changes, instead of being read and prepared again for each request. The answers are the same.
 - Behind the proxy, one address can send 1200 requests a minute (`AGENTECA_RATE_PER_MINUTE`, `0` for no limit), a quarter of them at once; beyond, the answer is 429 `TOO_MANY_REQUESTS` with `Retry-After`. Ten times more on `/mcp`, where an assistant asks for many people from one address. The web site next to the server, editors and administrators are not limited.
 - The MCP server no longer gives the name of a branch ("main") as the version of a package without version tags: `version` is `null`, and `package_info` names the branch in `branch`.
