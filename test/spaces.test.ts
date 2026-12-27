@@ -1228,6 +1228,8 @@ describe('GitHub', () => {
   const read = async (slug: string): Promise<void> => {
     for (const s of await sources(slug)) await options.reader.readAgain(s.id as number);
   };
+  const seenBy = async (slug: string): Promise<Record<string, string>> =>
+    Object.fromEntries((await extensions(slug)).map((e) => [e.name, e.audience.who]));
   let installation: number;
   let numbers: Record<'sales' | 'tools' | 'board', number>;
   /** Acme has three repositories on GitHub. Alice administers two of them, and only reads the third. */
@@ -1611,6 +1613,7 @@ describe('GitHub', () => {
       'acme/sales',
       'acme/tools',
     ]);
+    expect(await seenBy(slug)).toEqual({ sales: 'admins', tools: 'everyone' });
 
     // Bob administers one that Alice does not, then one that she no longer does.
     host.github.repository('acme/board', { alice: 'read', bob: 'admin' });
@@ -1631,6 +1634,100 @@ describe('GitHub', () => {
       ['acme/board', 'bob', null],
       ['acme/tools', 'bob', null],
     ]);
+  });
+
+  it('shows to nobody else what comes back after it was erased', async () => {
+    const { github } = host;
+    const slug = await linkedSpace([numbers.sales]);
+    expect((await choose(slug, { installation, newAudience: EVERYONE })).status).toBe(201);
+    await read(slug);
+    // Seen by the administrators, it is unlinked: the group reads it in turn, under another name by then.
+    const [alone] = await sources(slug);
+    await h.call('DELETE', `/api/v1/spaces/${slug}/sources/${alone.id}`, { token: alice });
+    expect(await seenBy(slug)).toEqual({ tools: 'everyone' });
+    for (const known of [github.repositories, host.repositories] as Array<Map<string, unknown>>) {
+      known.set('acme/shop', known.get('acme/sales'));
+      known.delete('acme/sales');
+    }
+    const account = github.installations.get(installation)!;
+    account.shared = new Set(['acme/shop', 'acme/tools']);
+    await read(slug);
+    expect(await seenBy(slug)).toEqual({ sales: 'admins', tools: 'everyone' });
+    // What is found in it from then on follows the choice of the group.
+    const sales = { 'skills/sales/SKILL.md': skill('sales') };
+    await add('acme/shop', { ...sales, 'skills/later/SKILL.md': skill('later') });
+    await read(slug);
+    expect(await seenBy(slug)).toEqual({ sales: 'admins', later: 'everyone', tools: 'everyone' });
+
+    // A folder that takes the place of one that not everyone saw does not show it to them.
+    const id = async (name: string): Promise<number> =>
+      (await extensions(slug)).find((e) => e.name === name).id as number;
+    const support = await team(slug, 'Support');
+    await show(slug, [await id('later')], { who: 'teams', teams: [support] });
+    await add('acme/shop', { ...sales, 'skills/moved/SKILL.md': skill('moved') });
+    await read(slug);
+    expect(await seenBy(slug)).toEqual({ sales: 'admins', moved: 'admins', tools: 'everyone' });
+    await show(slug, [await id('moved')]);
+    await add('acme/shop', { ...sales, 'skills/again/SKILL.md': skill('again') });
+    await read(slug);
+    expect(await seenBy(slug)).toEqual({ sales: 'admins', again: 'everyone', tools: 'everyone' });
+
+    // No longer shared for a while, or an app taken off then put back.
+    account.shared = new Set(['acme/shop']);
+    await read(slug);
+    expect(Object.keys(await seenBy(slug))).not.toContain('tools');
+    account.shared = new Set(['acme/shop', 'acme/tools']);
+    await read(slug);
+    expect((await seenBy(slug)).tools).toBe('admins');
+    github.installations.delete(installation);
+    await read(slug);
+    expect(await seenBy(slug)).toEqual({});
+    github.installations.set(installation, account);
+    await read(slug);
+    expect(new Set(Object.values(await seenBy(slug)))).toEqual(new Set(['admins']));
+  });
+
+  it('keeps a moved folder from the teams that did not see it', async () => {
+    const slug = await linkedSpace([numbers.tools]);
+    const [support, sales] = [await team(slug, 'Support'), await team(slug, 'Sales')];
+    const [source] = await sources(slug);
+    const forSupport = { who: 'teams', teams: [support] };
+    const saved = await h.call('PATCH', `/api/v1/spaces/${slug}/sources/${source.id}`, {
+      token: alice,
+      body: { newAudience: forSupport },
+    });
+    expect(saved.status).toBe(200);
+    for (const [name, before, after] of [
+      ['first', forSupport, 'teams'],
+      ['second', { who: 'teams', teams: [sales] }, 'admins'],
+    ] as const) {
+      const [now] = await extensions(slug);
+      expect((await show(slug, [now.id], before)).status).toBe(200);
+      await add('acme/tools', { [`skills/${name}/SKILL.md`]: skill(name) });
+      await read(slug);
+      expect(await seenBy(slug)).toEqual({ [name]: after });
+    }
+  });
+
+  it('leaves to the administrators what a link not read yet had closed', async () => {
+    const slug = await linkedSpace();
+    await h.call('PATCH', `/api/v1/spaces/${slug}/sources/${(await sources(slug))[0].id}`, {
+      token: alice,
+      body: { newAudience: EVERYONE },
+    });
+    const added = h.db
+      .prepare(
+        `INSERT INTO space_sources (space_id, kind, base, path, sealed_key, linked_by, new_audience, created_at)
+         SELECT space_id, kind, base, 'acme/late', 'x', linked_by, 'admins', created_at FROM space_sources RETURNING id`,
+      )
+      .get() as { id: number };
+    const gone = await h.call('DELETE', `/api/v1/spaces/${slug}/sources/${added.id}`, { token: alice });
+    expect(gone.status).toBe(200);
+    await add('acme/late', { 'skills/late/SKILL.md': skill('late') });
+    host.github.repository('acme/late', { alice: 'admin' });
+    host.github.installations.get(installation)!.shared.add('acme/late');
+    await read(slug);
+    expect((await seenBy(slug)).late).toBe('admins');
   });
 
   it('checks the rights here again once GitHub has answered', async () => {

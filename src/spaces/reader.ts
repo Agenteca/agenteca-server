@@ -1,6 +1,6 @@
 import { mkdir, mkdtemp, readdir, rm } from 'node:fs/promises';
 import path from 'node:path';
-import type { Db, SpaceRepositoryRow, SpaceSourceRow } from '../db.js';
+import type { Db, SpaceExtensionRow, SpaceRepositoryRow, SpaceSourceRow } from '../db.js';
 import { SourceError, type SourceProblem } from './errors.js';
 import { type Findings, findExtensions } from './find.js';
 import { type CopyLimits, PrivateRepository } from './git.js';
@@ -128,7 +128,7 @@ export class SpaceReader {
     } catch (e) {
       const problem = problemOf(e);
       if (!this.isCurrent(source)) return;
-      if (WITHDRAWN.has(problem)) db.prepare('DELETE FROM space_repositories WHERE source_id = ?').run(id);
+      if (WITHDRAWN.has(problem)) this.erase(source);
       return failed(problem);
     }
     // Unlinked, or linked again by someone else, while the host was answering.
@@ -163,7 +163,7 @@ export class SpaceReader {
           new Date().toISOString(),
           r.id,
         );
-      else if (found === 'gone') db.prepare('DELETE FROM space_repositories WHERE id = ?').run(r.id);
+      else if (found === 'gone') this.erase(source, r);
     }
     if (paths.size === 0 && refused.size > 0) return failed('PERSON_LOST');
     for (const repository of listing.repositories) {
@@ -205,9 +205,7 @@ export class SpaceReader {
       const moved = known.filter((r) => (byNumber.get(r.host_id!) ?? r.path) !== r.path);
       // Two of them can have swapped their names: they first leave them.
       for (const r of moved) name.run(`#${r.host_id}`, r.id);
-      for (const r of known)
-        if (!byNumber.has(r.host_id!) && names.has(r.path))
-          db.prepare('DELETE FROM space_repositories WHERE id = ?').run(r.id);
+      for (const r of known) if (!byNumber.has(r.host_id!) && names.has(r.path)) this.erase(source, r);
       for (const r of moved) name.run(byNumber.get(r.host_id!), r.id);
     })();
   }
@@ -229,6 +227,32 @@ export class SpaceReader {
         other.path === repository ||
         (reads.get(other.id, repository) && (other.id < id || !reads.get(id, repository))),
     );
+  }
+
+  /**
+   * Erases what was read in a source, or in one of its repositories, and who saw it. Another link of the
+   * space may find them at its next reading, or this one if they come back: what only some people saw must
+   * not be shown to more of them by that alone. They then start as seen by the administrators.
+   */
+  erase(source: SpaceSourceRow, repository?: Pick<SpaceRepositoryRow, 'id' | 'path' | 'host_id'>): void {
+    const { db } = this.o;
+    db.transaction(() => {
+      const erased = repository
+        ? [repository]
+        : (db
+            .prepare('SELECT id, path, host_id FROM space_repositories WHERE source_id = ?')
+            .all(source.id) as Array<Pick<SpaceRepositoryRow, 'id' | 'path' | 'host_id'>>);
+      const remember = db.prepare(
+        `INSERT OR REPLACE INTO space_erased_repositories (source_id, path, host_id)
+         SELECT id, ?, ? FROM space_sources WHERE space_id = ? AND base = ?`,
+      );
+      // Linked on its own and not read yet: who would see it had been decided all the same.
+      if (!repository) remember.run(source.path, null, source.space_id, source.base);
+      for (const { id, path, host_id } of erased) {
+        remember.run(path, host_id, source.space_id, source.base);
+        db.prepare('DELETE FROM space_repositories WHERE id = ?').run(id);
+      }
+    })();
   }
 
   /** All the repositories of a source, or one of them by its name. */
@@ -318,6 +342,23 @@ export class SpaceReader {
     }
   }
 
+  /** Whether an extension is not seen by everyone, nor by those who see the next ones of its source. */
+  private isKeptFrom(
+    { id, audience }: Pick<SpaceExtensionRow, 'id' | 'audience'>,
+    source: SpaceSourceRow,
+  ): boolean {
+    if (audience === 'everyone') return false;
+    if (audience !== source.new_audience) return true;
+    const teams = (of: 'extension' | 'source', row: number): string =>
+      JSON.stringify(
+        this.o.db
+          .prepare(`SELECT team_id FROM space_${of}_teams WHERE ${of}_id = ? ORDER BY team_id`)
+          .pluck()
+          .all(row),
+      );
+    return audience === 'teams' && teams('extension', id) !== teams('source', source.id);
+  }
+
   private save(
     before: SpaceSourceRow,
     repository: HostRepository,
@@ -350,10 +391,18 @@ export class SpaceReader {
       ).run(result.commit ?? null, READER, JSON.stringify(found.unread), found.truncated ? 1 : 0, id);
       const kept = new Set(found.extensions.map((e) => e.folder));
       const known = db
-        .prepare('SELECT id, folder FROM space_extensions WHERE repository_id = ?')
-        .all(id) as Array<{ id: number; folder: string }>;
-      for (const old of known)
-        if (!kept.has(old.folder)) db.prepare('DELETE FROM space_extensions WHERE id = ?').run(old.id);
+        .prepare('SELECT id, folder, audience FROM space_extensions WHERE repository_id = ?')
+        .all(id) as Array<Pick<SpaceExtensionRow, 'id' | 'folder' | 'audience'>>;
+      const gone = known.filter((old) => !kept.has(old.folder));
+      const erased = 'source_id = ? AND (path = ? OR host_id = ?)';
+      const wasErased = [source.id, repository.path, repository.id ?? null] as const;
+      // A folder that takes the place of another may be the same extension: moved, it is not shown to more people.
+      const audience =
+        gone.some((old) => this.isKeptFrom(old, source)) ||
+        db.prepare(`SELECT 1 FROM space_erased_repositories WHERE ${erased}`).get(...wasErased)
+          ? 'admins'
+          : source.new_audience;
+      for (const old of gone) db.prepare('DELETE FROM space_extensions WHERE id = ?').run(old.id);
       const seen = new Set(known.map((old) => old.folder));
       const write = db.prepare(
         `INSERT INTO space_extensions (repository_id, folder, name, description, license, version, tools, native_plugin,
@@ -382,16 +431,19 @@ export class SpaceReader {
           findings: JSON.stringify(e.findings),
           blocked: e.blocked ? 1 : 0,
           fingerprint: e.fingerprint,
-          audience: e.blocked ? 'admins' : source.new_audience,
+          audience: e.blocked ? 'admins' : audience,
           now,
         }) as { id: number };
         // Blocked, it is taken back from those who saw it: once corrected, someone decides again.
         if (e.blocked) db.prepare('DELETE FROM space_extension_teams WHERE extension_id = ?').run(written.id);
-        else if (!seen.has(e.folder) && source.new_audience === 'teams')
+        else if (!seen.has(e.folder) && audience === 'teams')
           db.prepare(
             'INSERT INTO space_extension_teams (extension_id, team_id) SELECT ?, team_id FROM space_source_teams WHERE source_id = ?',
           ).run(written.id, source.id);
       }
+      // The next ones follow the choice of the source again.
+      if (found.extensions.length > 0)
+        db.prepare(`DELETE FROM space_erased_repositories WHERE ${erased}`).run(...wasErased);
     })();
   }
 }

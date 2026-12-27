@@ -8318,7 +8318,7 @@
           "Spaces"
         ],
         "summary": "Unlinks repositories from a private space",
-        "description": "Their key and everything read from them are erased here. The repositories are not touched.",
+        "description": "Their key and everything read from them are erased here. The repositories are not touched. If another link of the space reads one of them later, its extensions are for the administrators until someone decides.",
         "security": [
           {
             "bearerAuth": []

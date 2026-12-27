@@ -991,7 +991,7 @@ export function mountSpaces(
       tags: ['Spaces'],
       summary: 'Unlinks repositories from a private space',
       description:
-        'Their key and everything read from them are erased here. The repositories are not touched.',
+        'Their key and everything read from them are erased here. The repositories are not touched. If another link of the space reads one of them later, its extensions are for the administrators until someone decides.',
       security,
       request: { params: z.object({ slug: Slug, id: id('id') }) },
       responses: { 200: Done, ...refusals },
@@ -1000,7 +1000,10 @@ export function mountSpaces(
       const params = c.req.valid('param');
       const { space } = managed(c, params.slug, 'space.source.remove');
       const source = sourceOf(space, params.id);
-      db.prepare('DELETE FROM space_sources WHERE id = ?').run(source.id);
+      db.transaction(() => {
+        enabled().reader.erase(source);
+        db.prepare('DELETE FROM space_sources WHERE id = ?').run(source.id);
+      })();
       audit(c, 'space.source.remove', 'success', space.slug, { source: sourceUrl(source) });
       return c.json({ ok: true as const }, 200);
     },

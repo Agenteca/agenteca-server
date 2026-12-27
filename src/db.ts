@@ -375,6 +375,14 @@ export const MIGRATIONS: string[] = [
     team_id INTEGER NOT NULL REFERENCES space_teams(id) ON DELETE CASCADE,
     PRIMARY KEY (source_id, team_id)
   );
+  -- What a link found in a repository was erased, with who saw it. If this source finds the repository
+  -- again, its extensions are for the administrators alone until someone decides, whatever the source says.
+  CREATE TABLE space_erased_repositories (
+    source_id INTEGER NOT NULL REFERENCES space_sources(id) ON DELETE CASCADE,
+    path TEXT NOT NULL,
+    host_id INTEGER,
+    PRIMARY KEY (source_id, path)
+  );
   CREATE TABLE space_invitation_teams (
     invitation_id INTEGER NOT NULL REFERENCES space_invitations(id) ON DELETE CASCADE,
     team_id INTEGER NOT NULL REFERENCES space_teams(id) ON DELETE CASCADE,

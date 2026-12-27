@@ -148,6 +148,7 @@ A space shows the people of a company the extensions that its own GitHub, GitLab
 - What is found is seen by the administrators of the space only, until they show it: to everyone in the space, or to the **teams** they choose. A member sees what is for everyone and what is for one of their teams, and is not told that there is more. `GET …/extensions?as=<person>` gives an administrator exactly what someone else sees.
 - What the security check blocks is never shown. If it had been, it is taken back, and shown again only by a new decision.
 - Two roles: `admin` sees and manages everything in the space, `member` sees what is shown to them. The teams belong to one space, and the database itself refuses in them someone who is not in it.
+- What was erased and comes back (another link reads it in turn, the app is put back, a folder is moved in a repository) is for the administrators until someone chooses who sees it, whatever the link says about the next extensions found.
 - People join with an invitation link that works once, for seven days. Only its fingerprint is kept. It can be reserved for one GitHub account, and has to be when it makes an administrator; it can also name the teams the person joins. The links that someone made stop working when that person is no longer an administrator of the space.
 - Every change of who sees or manages what is in the audit log.
 - Reading from a session or an API token; managing a space from a session only.
