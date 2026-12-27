@@ -169,7 +169,8 @@ Settings of the app (GitHub > Settings > Developer settings > GitHub Apps):
 
 | Setting                                                | Value                                                  |
 | ------------------------------------------------------ | ------------------------------------------------------ |
-| Callback URL                                           | `<AGENTECA_WEB_URL>/spaces/github`                     |
+| Redirect URI (callback)                                | `<AGENTECA_WEB_URL>/spaces/github`                     |
+| Allow wildcard matching                                | **off** (GitHub ticks it by itself)                    |
 | Expire user authorization tokens                       | on                                                     |
 | Request user authorization (OAuth) during installation | **off**                                                |
 | Setup URL, and "Redirect on update"                    | `<AGENTECA_WEB_URL>/spaces/github`, on                 |
