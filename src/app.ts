@@ -51,6 +51,7 @@ import {
   GITHUB_TOKEN_TTL_MS,
   GitHubTokenStore,
   RateLimiter,
+  SessionMemory,
 } from './github.js';
 import {
   IndexError,
@@ -83,7 +84,13 @@ import {
   RepositoryReader,
 } from './repository.js';
 import { HttpError } from './http-error.js';
-import { hasSpaces, leaveSpaces, mountSpaces, type SpacesOptions } from './spaces/routes.js';
+import {
+  hasSpaces,
+  leaveSpaces,
+  mountSpaces,
+  type SpacesContext,
+  type SpacesOptions,
+} from './spaces/routes.js';
 import {
   ContentCountsSchema,
   ContentsSchema,
@@ -583,6 +590,8 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
   const github = options.github ? new GitHubClient(options.github) : undefined;
   const githubHost = github ? new URL(github.authorizeUrl).host : undefined;
   const githubTokens = new GitHubTokenStore();
+  /** Who the GitHub App of the spaces has recognised, in each session. */
+  const appPeople: SpacesContext['people'] = new SessionMemory();
   const limits = options.limits ?? {};
   const attempts = new RateLimiter(limits.attemptsPerHour ?? 30, 60 * 60 * 1000);
   // Twice as many for an account as for an address: one computer alone cannot lock someone out.
@@ -1140,6 +1149,7 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
       if (token) {
         db.prepare('DELETE FROM tokens WHERE token_hash = ?').run(hashToken(token));
         githubTokens.delete(hashToken(token));
+        appPeople.delete(hashToken(token));
       }
       return c.json({ ok: true as const }, 200);
     },
@@ -1246,7 +1256,10 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
         // Tokens, reviews and memberships go with the account; reports and packages lose their link to it.
         db.prepare('DELETE FROM users WHERE id = ?').run(user.id);
       })();
-      for (const t of sessions) githubTokens.delete(t.token_hash);
+      for (const t of sessions) {
+        githubTokens.delete(t.token_hash);
+        appPeople.delete(t.token_hash);
+      }
       return c.json(
         { ok: true as const, deletedPackages: removed.length, keptPackages: owned.length - removed.length },
         200,
@@ -3827,7 +3840,7 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
       ? c.text(options.openaiAppsChallenge)
       : c.json({ error: { code: 'NOT_FOUND', message: 'No challenge configured.' } }, 404),
   );
-  mountSpaces(app, { db, spaces: options.spaces, currentUser, audit });
+  mountSpaces(app, { db, spaces: options.spaces, people: appPeople, currentUser, audit });
   for (const p of ext.provisioning) p.mount(app);
   return app;
 }

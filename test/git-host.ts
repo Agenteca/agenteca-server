@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import path from 'node:path';
+import { FakeGitHub } from './github-host.js';
 
 /** What a key of the stand-in host allows. */
 export interface FakeKey {
@@ -14,6 +15,8 @@ export interface FakeHost {
   /** Path on the host (`acme/tools`) → folder of the repository. */
   repositories: Map<string, string>;
   keys: Map<string, FakeKey>;
+  /** The same repositories, on GitHub. */
+  github: FakeGitHub;
   /** Every request received: method, address, and the key it came with. */
   seen: Array<{ url: string; key: string | undefined }>;
   /** Makes a request wait, to look at what happens meanwhile. */
@@ -22,18 +25,30 @@ export interface FakeHost {
 }
 
 /**
- * Stands in for GitLab, bitbucket.org and Bitbucket Data Center: the parts of their API that the spaces
+ * Stands in for GitHub, GitLab, bitbucket.org and Bitbucket Data Center: the parts of their API that the spaces
  * use, and their repositories, served by the real `git http-backend` behind the same passwords.
  */
 export async function fakeHost(port = 0): Promise<FakeHost> {
   const repositories = new Map<string, string>();
   const keys = new Map<string, FakeKey>();
   const seen: FakeHost['seen'] = [];
+  const github = new FakeGitHub();
   const server = http.createServer((req, res) => {
-    void Promise.resolve(host.hold?.(req.url!)).then(() => answer(req, res));
+    void Promise.resolve(host.hold?.(req.url!)).then(async () => {
+      const url = new URL(req.url!, 'http://host');
+      // The parts of GitHub are asked in JSON, and git in its own way.
+      const json = /^\/(login\/oauth\/access_token$|api\/v3\/)/.test(url.pathname);
+      let sent = '';
+      if (json) for await (const chunk of req) sent += String(chunk);
+      const said = json ? github.answer(req, url, sent ? JSON.parse(sent) : {}) : undefined;
+      if (!said) return answer(req, res, url);
+      seen.push({ url: req.url!, key: req.headers.authorization?.replace(/^\w+ /, '') });
+      const headers = github.slowDown ? { 'x-ratelimit-remaining': '0' } : {};
+      res.writeHead(said.status, { 'content-type': 'application/json', ...headers });
+      return void res.end(JSON.stringify(said.body));
+    });
   });
-  const answer = (req: http.IncomingMessage, res: http.ServerResponse): void => {
-    const url = new URL(req.url!, 'http://host');
+  const answer = (req: http.IncomingMessage, res: http.ServerResponse, url: URL): void => {
     const auth = req.headers.authorization ?? '';
     const basic = /^Basic (.+)$/.exec(auth)?.[1];
     const key =
@@ -44,7 +59,13 @@ export async function fakeHost(port = 0): Promise<FakeHost> {
     const send = (status: number, body: unknown, headers: Record<string, string> = {}): void => {
       res.writeHead(status, { 'content-type': 'application/json', ...headers }).end(JSON.stringify(body));
     };
-    const known = key ? keys.get(key) : undefined;
+    const repository = /^\/([^/]+\/[^/]+)\.git\//.exec(url.pathname)?.[1];
+    const known =
+      key && repository && github.canClone(key, repository)
+        ? { scopes: ['read_repository'], expiresAt: undefined }
+        : key
+          ? keys.get(key)
+          : undefined;
     if (!known) {
       res.setHeader('www-authenticate', 'Basic realm="git"');
       return send(401, { message: '401 Unauthorized' });
@@ -162,6 +183,7 @@ export async function fakeHost(port = 0): Promise<FakeHost> {
     url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
     repositories,
     keys,
+    github,
     seen,
     close: () =>
       new Promise((done) => {

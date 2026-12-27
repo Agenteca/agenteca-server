@@ -1,6 +1,7 @@
 export * from './errors.js';
 export * from './find.js';
 export * from './git.js';
+export * from './github-app.js';
 export * from './hosts.js';
 export * from './network.js';
 export * from './reader.js';

@@ -81,12 +81,24 @@ export interface JsonAnswer {
 const TIMEOUT_MS = 20_000;
 const MAX_ANSWER_BYTES = 10 * 1024 * 1024;
 
-/** GET on the API of a git host. A redirection is not followed: the key would go with it. */
-export async function getJson(
+/** GET on the API of a git host. */
+export const getJson = (
   url: URL,
   headers: Record<string, string>,
   rules: NetworkRules,
+): Promise<JsonAnswer> => callJson(url, { headers }, rules);
+
+/** Calls the API of a git host. A redirection is not followed: the key would go with it. */
+export async function callJson(
+  url: URL,
+  {
+    method = 'GET',
+    headers = {},
+    body,
+  }: { method?: 'GET' | 'POST'; headers?: Record<string, string>; body?: unknown },
+  rules: NetworkRules = {},
 ): Promise<JsonAnswer> {
+  const sent = body === undefined ? undefined : JSON.stringify(body);
   const address = await resolveHost(url.hostname, rules);
   return new Promise((resolve, reject) => {
     const failed = (why: string): void =>
@@ -94,7 +106,15 @@ export async function getJson(
     const req = (url.protocol === 'http:' ? http : https).request(
       url,
       {
-        headers: { accept: 'application/json', 'user-agent': 'agenteca-server', ...headers },
+        method,
+        headers: {
+          accept: 'application/json',
+          'user-agent': 'agenteca-server',
+          ...(sent === undefined
+            ? {}
+            : { 'content-type': 'application/json', 'content-length': String(Buffer.byteLength(sent)) }),
+          ...headers,
+        },
         agent: false,
         signal: AbortSignal.timeout(TIMEOUT_MS),
         // Not the name again: the address that was checked.
@@ -128,6 +148,6 @@ export async function getJson(
       },
     );
     req.on('error', (e) => failed(e.name === 'TimeoutError' ? 'no answer in time' : e.message));
-    req.end();
+    req.end(sent);
   });
 }

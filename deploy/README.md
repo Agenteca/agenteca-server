@@ -62,6 +62,16 @@ curl -fsS https://<domain>/healthz
 
 Without `AGENTECA_ADMIN_PASSWORD`, the password of the first administrator is printed once: `docker compose logs server`.
 
+### GitHub App of the private spaces
+
+Only with `AGENTECA_SPACES` on, and only to link GitHub repositories. Create the app with the settings given in the README of the server ("GitHub"), then generate a client secret and a private key on its page. Write the client ID and the secret into `.env`, with `AGENTECA_GITHUB_APP_KEY_FILE=/data/github-app.pem`, and put the key where the server alone reads it:
+
+```bash
+docker compose exec -T server sh -c 'umask 077; cat > /data/github-app.pem' < github-app.pem
+```
+
+Then delete the file you downloaded, and start the server again. The backups leave this key out; if it is lost, generate another one on GitHub and delete the old one there.
+
 ## 5. Backups
 
 Daily copy of the database at 3:15, kept 14 days (`crontab -e`):

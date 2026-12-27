@@ -1,13 +1,19 @@
 import { SourceError } from './errors.js';
 import { getJson, type JsonAnswer, type NetworkRules } from './network.js';
 
-/** `bitbucket`: bitbucket.org. `bitbucket-server`: Bitbucket Data Center, installed by the company. */
-export const HOST_KINDS = ['gitlab', 'bitbucket', 'bitbucket-server'] as const;
+/**
+ * Hosts read with a key that a person makes there. `bitbucket`: bitbucket.org. `bitbucket-server`:
+ * Bitbucket Data Center, installed by the company.
+ */
+export const KEY_HOSTS = ['gitlab', 'bitbucket', 'bitbucket-server'] as const;
+export type KeyHost = (typeof KEY_HOSTS)[number];
+/** `github` is read through an app that the company installs there (see `GitHubApp`). */
+export const HOST_KINDS = ['github', ...KEY_HOSTS] as const;
 export type HostKind = (typeof HOST_KINDS)[number];
 
 /** What a space reads: one repository, or a group of them. */
-export interface SourceAddress {
-  kind: HostKind;
+export interface SourceAddress<Kind extends HostKind = HostKind> {
+  kind: Kind;
   /** Address of the host, without a final slash (`https://gitlab.com`). */
   base: string;
   /** Group or repository on that host (`acme/platform`; `PROJECT` or `PROJECT/repository` on a server). */
@@ -22,6 +28,8 @@ export interface KeyInfo {
 }
 
 export interface HostRepository {
+  /** Its number, on GitHub. */
+  id?: number;
   /** Path on the host, which stays the same from one reading to the next. */
   path: string;
   webUrl: string;
@@ -43,7 +51,11 @@ export const MAX_REPOSITORIES = 300;
 const invalid = (why: string): SourceError => new SourceError('ADDRESS_INVALID', why);
 
 /** Understands the address as copied from a browser, on the page of a group or of a repository. */
-export function parseAddress(kind: HostKind, text: string, rules: NetworkRules = {}): SourceAddress {
+export function parseAddress<Kind extends KeyHost>(
+  kind: Kind,
+  text: string,
+  rules: NetworkRules = {},
+): SourceAddress<Kind> {
   let url: URL;
   try {
     url = new URL(/^[a-z]+:\/\//i.test(text.trim()) ? text.trim() : `https://${text.trim()}`);
@@ -114,7 +126,7 @@ export function sourceUrl({ kind, base, path }: SourceAddress): string {
 }
 
 /** HTTP header that gives a key to git: never in the address, which ends up in messages and logs. */
-export function gitAuthorization(kind: HostKind, key: string): string {
+export function gitAuthorization(kind: KeyHost, key: string): string {
   if (kind === 'bitbucket-server') return `Authorization: Bearer ${key}`;
   // GitLab takes any name; Bitbucket wants this one, whatever the kind of token.
   const user = kind === 'bitbucket' ? 'x-token-auth' : 'agenteca';
@@ -139,14 +151,14 @@ const list = (value: unknown): Array<Record<string, unknown>> =>
   Array.isArray(value)
     ? value.filter((v): v is Record<string, unknown> => typeof v === 'object' && v !== null)
     : [];
-const isPath = (path: string | undefined): path is string =>
+export const isPath = (path: string | undefined): path is string =>
   path !== undefined && path.split('/').every(isName);
 const notFound = (a: SourceAddress): SourceError =>
   new SourceError('SOURCE_NOT_FOUND', `nothing this key can see at ${sourceUrl(a)}`);
 
 /** Lists the repositories of a source, and what its key allows. Reads only. */
 export async function listRepositories(
-  address: SourceAddress,
+  address: SourceAddress<KeyHost>,
   key: string,
   rules: NetworkRules = {},
   max = MAX_REPOSITORIES,
@@ -309,6 +321,9 @@ async function listBitbucketServer(
   }
 }
 
-function cut(repositories: HostRepository[], max: number): Pick<Listing, 'repositories' | 'truncated'> {
+export function cut(
+  repositories: HostRepository[],
+  max: number,
+): Pick<Listing, 'repositories' | 'truncated'> {
   return { repositories: repositories.slice(0, max), truncated: repositories.length > max };
 }

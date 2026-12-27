@@ -1,4 +1,4 @@
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { readdir, readFile, stat, symlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { git } from '@agenteca/core';
@@ -6,6 +6,7 @@ import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   candidates,
   defaultExtensions,
+  GitHubApp,
   isPublicAddress,
   issueToken,
   listRepositories,
@@ -34,27 +35,47 @@ let audits: string[];
 let admin: string, alice: string, bob: string, carol: string;
 let ids: Record<'admin' | 'alice' | 'bob' | 'carol', number>;
 
-async function setUp(creation: SpacesOptions['creation'] = 'everyone'): Promise<void> {
+async function setUp(
+  creation: SpacesOptions['creation'] = 'everyone',
+  maxRepositories?: number,
+): Promise<void> {
   workDir = path.join(await tmpDir(), 'work');
   log = [];
   audits = [];
   const secrets = new SecretBox(randomBytes(32));
   const rules = { allowPrivate: true, bitbucket: { site: host.url, api: `${host.url}/2.0` } };
-  const spaces = { creation, secrets, rules } as SpacesOptions;
+  const { clientId, clientSecret, privateKey } = host.github;
+  const github = new GitHubApp({
+    clientId,
+    clientSecret,
+    privateKey,
+    webUrl: host.url,
+    apiUrl: `${host.url}/api/v3`,
+    rules,
+  });
+  const spaces = { creation, secrets, rules, github } as SpacesOptions;
   const extensions = {
     ...defaultExtensions(),
     auditSink: { record: (e: unknown) => void audits.push(JSON.stringify(e)) },
   };
   h = await harness({}, extensions, { spaces, webUrl: 'https://catalog.test' });
-  spaces.reader = new SpaceReader({ db: h.db, secrets, rules, workDir, log: (l) => log.push(l) });
+  spaces.reader = new SpaceReader({
+    db: h.db,
+    secrets,
+    rules,
+    github,
+    workDir,
+    log: (l) => log.push(l),
+    ...(maxRepositories ? { maxRepositories } : {}),
+  });
   options = spaces;
   const person = (login: string): number =>
     Number(
       h.db
         .prepare(
-          "INSERT INTO users (email, password_hash, role, created_at, github_login, display_name) VALUES (?, '!github', 'reader', 'now', ?, ?)",
+          "INSERT INTO users (email, password_hash, role, created_at, github_id, github_login, display_name) VALUES (?, '!github', 'reader', 'now', ?, ?, ?)",
         )
-        .run(`${login}@example.test`, login, login).lastInsertRowid,
+        .run(`${login}@example.test`, host.github.person(login), login, login).lastInsertRowid,
     );
   ids = { admin: h.userIds.admin, alice: person('alice'), bob: person('bob'), carol: person('carol') };
   const session = (id: number): string => issueToken(h.db, id, 'session', 'session').token;
@@ -597,6 +618,37 @@ describe('who can do what', () => {
     expect((await extensions(other, bob)).map((e) => e.name)).not.toContain('zebra-quote');
     await options.reader.read(second);
     expect((await extensions(other, bob)).map((e) => e.name)).toEqual(['ours']);
+  });
+
+  it('checks the rights again once the host has answered about a key', async () => {
+    await add('acme/sales', { 'skills/zebra-quote/SKILL.md': skill('zebra-quote') });
+    const slug = await createSpace();
+    await join(await invite(slug, 'admin'), bob);
+    const role = (role: string) =>
+      h.call('PATCH', `/api/v1/spaces/${slug}/members/${ids.alice}`, { token: bob, body: { role } });
+    const demotedDuring = async (act: () => Promise<{ status: number }>): Promise<number> => {
+      let demoted: Promise<unknown> | undefined;
+      host.hold = async (url) => {
+        if (url.startsWith('/api/v4/')) await (demoted ??= role('member'));
+      };
+      const { status } = await act();
+      host.hold = undefined;
+      expect(demoted).toBeDefined();
+      await role('admin');
+      return status;
+    };
+    const kept = () => h.db.prepare('SELECT id, sealed_key, linked_by FROM space_sources').all();
+    expect(await demotedDuring(() => link(slug))).toBe(403);
+    expect(kept()).toEqual([]);
+
+    const source = await linked(slug);
+    const before = kept();
+    const replace = () =>
+      h.call('PATCH', `/api/v1/spaces/${slug}/sources/${source}`, { token: alice, body: { key: READ } });
+    expect(await demotedDuring(replace)).toBe(403);
+    expect(kept()).toEqual(before);
+    expect((await replace()).status).toBe(200);
+    expect(kept()).not.toEqual(before);
   });
 
   it('never gives a number again: an open page cannot act on something else', async () => {
@@ -1156,5 +1208,527 @@ describe('addresses given by people', () => {
     };
     await expect(listRepositories(address, READ, {})).rejects.toMatchObject({ code: 'ADDRESS_NOT_PUBLIC' });
     expect(host.seen).toEqual([]);
+  });
+});
+
+describe('GitHub', () => {
+  const VERIFIER = 'v'.repeat(43);
+  const BACK = 'https://catalog.test/spaces/github';
+  const path = (slug: string, rest = '') => `/api/v1/spaces/${slug}/github${rest}`;
+  /** Someone agrees on GitHub, and comes back with a code. */
+  const signIn = (slug: string, token = alice, login = 'alice', verifier = VERIFIER) => {
+    const challenge = createHash('sha256').update(VERIFIER).digest('base64url');
+    const code = host.github.code(login, challenge, BACK);
+    return h.call('POST', path(slug, '/sign-in'), { token, body: { code, verifier, redirectUri: BACK } });
+  };
+  const choose = (slug: string, body: Record<string, unknown>, token = alice) =>
+    h.call('POST', path(slug), { token, body });
+  const sources = async (slug: string, token = alice): Promise<any[]> =>
+    (await h.call('GET', `/api/v1/spaces/${slug}/sources`, { token })).body.items as any[];
+  const read = async (slug: string): Promise<void> => {
+    for (const s of await sources(slug)) await options.reader.readAgain(s.id as number);
+  };
+  let installation: number;
+  let numbers: Record<'sales' | 'tools' | 'board', number>;
+  /** Acme has three repositories on GitHub. Alice administers two of them, and only reads the third. */
+  beforeEach(async () => {
+    for (const name of ['sales', 'tools', 'board'])
+      await add(`acme/${name}`, { [`skills/${name}/SKILL.md`]: skill(name) });
+    const { github } = host;
+    numbers = {
+      sales: github.repository('acme/sales', { alice: 'admin', bob: 'write', carol: 'admin' }),
+      tools: github.repository('acme/tools', { alice: 'admin', bob: 'read' }),
+      board: github.repository('acme/board', { alice: 'read', carol: 'admin' }),
+    };
+    installation = github.install('acme', ['acme/sales', 'acme/tools', 'acme/board']);
+  });
+  const linkedSpace = async (repositories?: number[]): Promise<string> => {
+    const slug = await createSpace();
+    expect((await signIn(slug)).status).toBe(200);
+    const r = await choose(slug, { installation, ...(repositories ? { repositories } : {}) });
+    expect(r.status).toBe(201);
+    for (const s of r.body.items) await options.reader.read(s.id as number);
+    return slug;
+  };
+
+  it('links what its person administers, and reads each repository with a token for it alone', async () => {
+    const slug = await createSpace();
+    const before = await h.call('GET', path(slug), { token: alice });
+    expect(before.body).toEqual({
+      clientId: 'Iv23fake',
+      authorizeUrl: `${host.url}/login/oauth/authorize`,
+      login: null,
+      installUrl: null,
+      accounts: [],
+    });
+    expect((await signIn(slug)).body).toEqual({ login: 'alice' });
+    const { body } = await h.call('GET', path(slug), { token: alice });
+    expect(body.installUrl).toBe(`${host.url}/apps/agenteca/installations/new`);
+    // The one that she only reads is not offered.
+    expect(body.accounts).toEqual([
+      {
+        installation,
+        login: 'acme',
+        linked: false,
+        suspended: false,
+        truncated: false,
+        repositories: [
+          { id: numbers.sales, path: 'acme/sales', linked: false },
+          { id: numbers.tools, path: 'acme/tools', linked: false },
+        ],
+      },
+    ]);
+    const r = await choose(slug, { installation });
+    expect(r.body.items).toEqual([
+      expect.objectContaining({ kind: 'github', path: 'acme', githubLogin: 'alice', keyCanWrite: false }),
+    ]);
+    await options.reader.read(r.body.items[0].id as number);
+    const items = await extensions(slug);
+    expect(items.map((e) => [e.name, e.audience.who])).toEqual([
+      ['sales', 'admins'],
+      ['tools', 'admins'],
+    ]);
+    expect(items[0].url).toMatch(/\/acme\/sales\/tree\/[0-9a-f]{40}\/skills\/sales$/);
+
+    // To list, a token that opens no file; to read, one that opens a single repository. Never more than reading.
+    expect(host.github.asked.map((a) => a.body)).toEqual([
+      { permissions: { metadata: 'read' } },
+      { repository_ids: [numbers.sales], permissions: { contents: 'read', metadata: 'read' } },
+      { repository_ids: [numbers.tools], permissions: { contents: 'read', metadata: 'read' } },
+    ]);
+    const everything = JSON.stringify([
+      body,
+      r.body,
+      items,
+      await sources(slug),
+      h.db.prepare('SELECT * FROM space_sources').all(),
+      h.db.prepare('SELECT * FROM space_repositories').all(),
+      log,
+      audits,
+    ]);
+    for (const given of [...host.github.tokens.keys(), ...host.github.userTokens.keys()])
+      expect(everything).not.toContain(given);
+    expect(audits.join()).toContain('"github":"alice"');
+  });
+
+  it('never links what a person does not administer, even when they can read or write it', async () => {
+    const slug = await createSpace(bob, 'Mine');
+    await signIn(slug, bob, 'bob');
+    // Bob works in the company: GitHub shows him the installation.
+    const { body } = await h.call('GET', path(slug), { token: bob });
+    expect(body.accounts).toEqual([expect.objectContaining({ login: 'acme', repositories: [] })]);
+    for (const wanted of [
+      { installation },
+      { installation, repositories: [numbers.sales] },
+      { installation: installation + 1 },
+    ])
+      expect((await choose(slug, wanted, bob)).body.error.code).toBe('NOT_YOURS');
+    // One among others that would be hers: nothing is linked by halves.
+    const hers = await createSpace();
+    await signIn(hers);
+    const r = await choose(hers, { installation, repositories: [numbers.sales, numbers.board] });
+    expect(r.body.error.code).toBe('NOT_YOURS');
+    expect(await sources(hers)).toEqual([]);
+    expect(await sources(slug, bob)).toEqual([]);
+    expect(host.github.asked).toEqual([]);
+  });
+
+  it('takes only the GitHub account of the session, with the proof that goes with its code', async () => {
+    const slug = await createSpace();
+    // Carol agreed on GitHub, in the browser where Alice is signed in here.
+    expect((await signIn(slug, alice, 'carol')).body.error.code).toBe('GITHUB_OTHER_ACCOUNT');
+    expect((await signIn(slug, alice, 'alice', 'w'.repeat(43))).body.error.code).toBe('GITHUB_REFUSED');
+    expect((await h.call('GET', path(slug), { token: alice })).body.login).toBeNull();
+    expect((await choose(slug, { installation })).body.error.code).toBe('GITHUB_SIGN_IN_REQUIRED');
+
+    // It is for this session alone, and ends with it.
+    await signIn(slug);
+    const other = issueToken(h.db, ids.alice, 'session', 'session').token;
+    expect((await choose(slug, { installation }, other)).body.error.code).toBe('GITHUB_SIGN_IN_REQUIRED');
+    // Withdrawn on GitHub: to be done again.
+    host.github.userTokens.clear();
+    expect((await choose(slug, { installation })).body.error.code).toBe('GITHUB_SIGN_IN_REQUIRED');
+    expect((await h.call('GET', path(slug), { token: alice })).body.login).toBeNull();
+  });
+
+  it('is for the administrators of the space, in a session', async () => {
+    const slug = await createSpace();
+    await join(await invite(slug), bob);
+    const script = issueToken(h.db, ids.alice, 'api', 'script').token;
+    for (const [token, status] of [
+      [bob, 403],
+      [script, 403],
+      [carol, 404],
+      [admin, 404],
+    ] as const) {
+      expect((await h.call('GET', path(slug), { token })).status).toBe(status);
+      expect((await signIn(slug, token, 'bob')).status).toBe(status);
+      expect((await choose(slug, { installation }, token)).status).toBe(status);
+    }
+  });
+
+  it('stops reading a repository that its person no longer administers, until someone links it again', async () => {
+    const slug = await linkedSpace();
+    await show(
+      slug,
+      (await extensions(slug)).map((e) => e.id as number),
+    );
+    // Alice changes job: she still works on one of them.
+    host.github.repository('acme/sales', { alice: 'write', carol: 'admin' });
+    await commit(host.repositories.get('acme/sales')!, { 'skills/new/SKILL.md': skill('new') });
+    host.github.asked.length = 0;
+    await read(slug);
+    const [source] = await sources(slug);
+    expect(source.problem).toBeNull();
+    expect(source.repositories.map((r: any) => [r.path, r.problem])).toEqual([
+      ['acme/sales', 'PERSON_LOST'],
+      ['acme/tools', null],
+    ]);
+    expect(host.github.asked.map((a) => a.body.repository_ids)).toEqual([undefined, [numbers.tools]]);
+    expect((await extensions(slug)).map((e) => e.name)).toEqual(['sales', 'tools']);
+
+    // Then she leaves the company.
+    host.github.repository('acme/tools', { bob: 'read' });
+    host.github.repository('acme/sales', { bob: 'admin' });
+    await read(slug);
+    expect((await sources(slug))[0].problem).toBe('PERSON_LOST');
+
+    // Bob administers it, and links it again: what had been decided is still there.
+    await join(await invite(slug, 'admin'), bob);
+    const relink = (token: string) =>
+      h.call('PATCH', `/api/v1/spaces/${slug}/sources/${source.id}`, { token, body: { relink: true } });
+    expect((await relink(bob)).body.error.code).toBe('GITHUB_SIGN_IN_REQUIRED');
+    await signIn(slug);
+    expect((await relink(alice)).body.error.code).toBe('NOT_YOURS');
+    await signIn(slug, bob, 'bob');
+    expect((await relink(bob)).body).toMatchObject({ githubLogin: 'bob', problem: null });
+    await read(slug);
+    expect((await extensions(slug)).map((e) => [e.name, e.audience.who])).toEqual([
+      ['new', 'admins'],
+      ['sales', 'everyone'],
+      ['tools', 'everyone'],
+    ]);
+  });
+
+  it('reads nothing by the rights of someone who no longer manages the space', async () => {
+    const slug = await linkedSpace([numbers.sales]);
+    await join(await invite(slug, 'admin'), bob);
+    const role = (role: string) =>
+      h.call('PATCH', `/api/v1/spaces/${slug}/members/${ids.alice}`, { token: bob, body: { role } });
+    // In the middle of a reading too: it stops there.
+    await commit(host.repositories.get('acme/sales')!, { 'skills/new/SKILL.md': skill('new') });
+    let demoted: Promise<unknown> | undefined;
+    host.hold = async (url) => {
+      if (url.includes('info/refs')) await (demoted ??= role('member'));
+    };
+    const [source] = await sources(slug, bob);
+    await options.reader.read(source.id);
+    host.hold = undefined;
+    expect(demoted).toBeDefined();
+    expect((await sources(slug, bob))[0].problem).toBe('PERSON_LOST');
+    expect((await extensions(slug, bob)).map((e) => e.name)).toEqual(['sales']);
+
+    host.github.asked.length = 0;
+    await options.reader.read(source.id);
+    expect(host.github.asked).toEqual([]);
+    expect((await sources(slug, bob))[0].problem).toBe('PERSON_LOST');
+
+    // The same when they leave, or when their account is deleted.
+    await role('admin');
+    await options.reader.read(source.id);
+    expect((await sources(slug, bob))[0].problem).toBeNull();
+    await h.call('DELETE', `/api/v1/spaces/${slug}/members/${ids.alice}`, { token: alice });
+    expect((await sources(slug, bob))[0].problem).toBe('PERSON_LOST');
+    h.db.prepare('DELETE FROM users WHERE id = ?').run(ids.alice);
+    host.github.asked.length = 0;
+    await options.reader.read(source.id);
+    expect(host.github.asked).toEqual([]);
+  });
+
+  it('erases what was read when the company takes it back on GitHub', async () => {
+    const slug = await linkedSpace([numbers.sales, numbers.tools]);
+    expect((await extensions(slug)).map((e) => e.name)).toEqual(['sales', 'tools']);
+    const account = host.github.installations.get(installation)!;
+    const problems = async () => (await sources(slug)).map((s) => [s.path, s.problem]);
+
+    account.shared.delete('acme/sales');
+    await read(slug);
+    expect(await problems()).toEqual([
+      ['acme/sales', 'NOT_SHARED'],
+      ['acme/tools', null],
+    ]);
+    expect((await extensions(slug)).map((e) => e.name)).toEqual(['tools']);
+
+    // On hold, or GitHub in trouble: nothing more is read, and nothing is lost.
+    account.suspended = true;
+    await read(slug);
+    expect((await problems())[1]).toEqual(['acme/tools', 'APP_SUSPENDED']);
+    account.suspended = false;
+    host.github.slowDown = true;
+    await read(slug);
+    expect((await problems())[1]).toEqual(['acme/tools', 'HOST_ERROR']);
+    host.github.slowDown = false;
+    expect((await extensions(slug)).map((e) => e.name)).toEqual(['tools']);
+
+    host.github.installations.delete(installation);
+    await read(slug);
+    expect((await problems())[1]).toEqual(['acme/tools', 'APP_REMOVED']);
+    expect(await extensions(slug)).toEqual([]);
+    // Put back, it has another number: it is linked again, not by itself.
+    installation = host.github.install('acme', ['acme/tools']);
+    await read(slug);
+    expect((await problems())[1]).toEqual(['acme/tools', 'APP_REMOVED']);
+    await signIn(slug);
+    const { id } = (await sources(slug))[1];
+    await h.call('PATCH', `/api/v1/spaces/${slug}/sources/${id}`, { token: alice, body: { relink: true } });
+    await options.reader.readAgain(id);
+    expect((await extensions(slug)).map((e) => [e.name, e.audience.who])).toEqual([['tools', 'admins']]);
+  });
+
+  it('follows a new name, of a repository or of a person, and not another repository with the old one', async () => {
+    const { github } = host;
+    const slug = await linkedSpace();
+    await show(
+      slug,
+      (await extensions(slug)).map((e) => e.id as number),
+    );
+    const { people } = github;
+    people.set('alice-new', people.get('alice')!);
+    people.delete('alice');
+    // Someone else takes the login that she left, and administers nothing.
+    github.person('alice');
+    const move = (from: string, to: string) => {
+      github.repositories.set(to, github.repositories.get(from)!);
+      github.repositories.delete(from);
+      host.repositories.set(to, host.repositories.get(from)!);
+      host.repositories.delete(from);
+      github.installations.get(installation)!.shared.add(to);
+    };
+    move('acme/sales', 'acme/selling');
+    // Its former name goes to a new repository.
+    await add('acme/sales', { 'skills/sales/SKILL.md': skill('sales', 'Something else.') });
+    github.repository('acme/sales', { 'alice-new': 'admin' });
+    await read(slug);
+    const [source] = await sources(slug);
+    expect(source).toMatchObject({ githubLogin: 'alice-new', problem: null });
+    expect((await extensions(slug)).map((e) => [e.repository.path, e.audience.who]).sort()).toEqual([
+      ['acme/sales', 'admins'],
+      ['acme/selling', 'everyone'],
+      ['acme/tools', 'everyone'],
+    ]);
+
+    // Two that swap their names keep each their own.
+    move('acme/sales', 'acme/other');
+    move('acme/tools', 'acme/sales');
+    move('acme/other', 'acme/tools');
+    await read(slug);
+    expect((await extensions(slug)).map((e) => [e.name, e.repository.path, e.audience.who]).sort()).toEqual([
+      ['sales', 'acme/selling', 'everyone'],
+      ['sales', 'acme/tools', 'admins'],
+      ['tools', 'acme/sales', 'everyone'],
+    ]);
+  });
+
+  it('goes through all the pages of GitHub', async () => {
+    const shared = Array.from({ length: 120 }, (_, i) => `acme/r${String(i).padStart(3, '0')}`);
+    for (const name of shared) host.github.repository(name, { alice: 'admin' });
+    host.github.install('big', []);
+    const big = host.github.install('acme-big', shared);
+    const slug = await createSpace();
+    await signIn(slug);
+    const { body } = await h.call('GET', path(slug), { token: alice });
+    expect(body.accounts.map((a: any) => [a.login, a.repositories.length])).toEqual([
+      ['acme', 2],
+      ['acme-big', 120],
+    ]);
+    const many = body.accounts[1].repositories.slice(0, 51).map((r: any) => r.id as number);
+    expect((await choose(slug, { installation: big, repositories: many })).body.error.code).toBe(
+      'TOO_MANY_SOURCES',
+    );
+    expect(await sources(slug)).toEqual([]);
+  });
+
+  it('gives a link the new name of its repository, or of its account', async () => {
+    const { github } = host;
+    const [slug, other] = [await linkedSpace([numbers.sales]), await linkedSpace()];
+    for (const name of ['sales', 'tools', 'board']) {
+      const [from, to] = [`acme/${name}`, `acme-group/${name}`];
+      for (const known of [github.repositories, host.repositories] as Array<Map<string, unknown>>) {
+        known.set(to, known.get(from));
+        known.delete(from);
+      }
+    }
+    const account = github.installations.get(installation)!;
+    account.login = 'acme-group';
+    account.shared = new Set(['acme-group/sales', 'acme-group/tools', 'acme-group/board']);
+    await read(slug);
+    await read(other);
+    expect([(await sources(slug))[0].path, (await sources(other))[0].path]).toEqual([
+      'acme-group/sales',
+      'acme-group',
+    ]);
+    expect((await extensions(other)).map((e) => e.name).sort()).toEqual(['sales', 'tools']);
+    await signIn(other);
+    const [source] = await sources(other);
+    const again = await h.call('PATCH', `/api/v1/spaces/${other}/sources/${source.id}`, {
+      token: alice,
+      body: { relink: true },
+    });
+    expect(again.status).toBe(200);
+  });
+
+  it('shows a repository once, whatever links it, and lets someone else take over one of them', async () => {
+    const slug = await linkedSpace([numbers.sales]);
+    const names = async () => (await extensions(slug)).map((e) => e.name).sort();
+    const all = await choose(slug, { installation, newAudience: EVERYONE });
+    expect(all.status).toBe(201);
+    await read(slug);
+    expect(await names()).toEqual(['sales', 'tools']);
+    // What was decided first about it stays: only the administrators see it.
+    expect((await extensions(slug)).find((e) => e.name === 'sales').audience.who).toBe('admins');
+    const [alone, group] = await sources(slug);
+    expect(group.repositories.map((r: any) => r.path)).toEqual(['acme/tools']);
+    const offered = async (token = alice) =>
+      (await h.call('GET', path(slug), { token })).body.accounts[0].repositories.map((r: any) => [
+        r.path,
+        r.linked,
+      ]);
+    expect(await offered()).toEqual([
+      ['acme/sales', true],
+      ['acme/tools', true],
+    ]);
+    expect((await choose(slug, { installation, repositories: [numbers.tools] })).body.error.code).toBe(
+      'SOURCE_EXISTS',
+    );
+    // Even when the group is read first.
+    h.db.prepare('DELETE FROM space_repositories WHERE source_id = ?').run(alone.id);
+    await options.reader.readAgain(group.id as number);
+    expect(await names()).toEqual(['tools']);
+    // No longer linked on its own, it comes with the others.
+    await h.call('DELETE', `/api/v1/spaces/${slug}/sources/${alone.id}`, { token: alice });
+    await read(slug);
+    expect((await sources(slug))[0].repositories.map((r: any) => r.path)).toEqual([
+      'acme/sales',
+      'acme/tools',
+    ]);
+
+    // Bob administers one that Alice does not, then one that she no longer does.
+    host.github.repository('acme/board', { alice: 'read', bob: 'admin' });
+    host.github.repository('acme/tools', { alice: 'write', bob: 'admin' });
+    await join(await invite(slug, 'admin'), bob);
+    await signIn(slug, bob, 'bob');
+    await read(slug);
+    expect(await offered(bob)).toEqual([
+      ['acme/board', false],
+      ['acme/tools', false],
+    ]);
+    const his = await choose(slug, { installation, repositories: [numbers.board, numbers.tools] }, bob);
+    expect(his.status).toBe(201);
+    await read(slug);
+    expect(await names()).toEqual(['board', 'sales', 'tools']);
+    expect((await sources(slug)).map((s) => [s.path, s.githubLogin, s.problem])).toEqual([
+      ['acme', 'alice', null],
+      ['acme/board', 'bob', null],
+      ['acme/tools', 'bob', null],
+    ]);
+  });
+
+  it('checks the rights here again once GitHub has answered', async () => {
+    const slug = await linkedSpace([numbers.tools]);
+    await join(await invite(slug, 'admin'), bob);
+    const [source] = await sources(slug);
+    const meanwhile = async (role: string, during: string, act: () => Promise<{ status: number }>) => {
+      let changed: Promise<unknown> | undefined;
+      host.hold = async (url) => {
+        if (url.includes(during))
+          await (changed ??= h.call('PATCH', `/api/v1/spaces/${slug}/members/${ids.alice}`, {
+            token: bob,
+            body: { role },
+          }));
+      };
+      const { status } = await act();
+      host.hold = undefined;
+      expect(changed).toBeDefined();
+      await h.call('PATCH', `/api/v1/spaces/${slug}/members/${ids.alice}`, {
+        token: bob,
+        body: { role: 'admin' },
+      });
+      return status;
+    };
+    const relink = () =>
+      h.call('PATCH', `/api/v1/spaces/${slug}/sources/${source.id}`, {
+        token: alice,
+        body: { relink: true },
+      });
+    expect(await meanwhile('member', '/api/v3/user', () => signIn(slug))).toBe(403);
+    await signIn(slug);
+    expect(await meanwhile('member', '/user/installations', () => choose(slug, { installation }))).toBe(403);
+    expect(await meanwhile('member', '/user/installations', relink)).toBe(403);
+    expect((await sources(slug)).map((s) => s.path)).toEqual(['acme/tools']);
+  });
+
+  it('keeps a repository beyond what is listed for as long as its person administers it', async () => {
+    await setUp('everyone', 1);
+    const slug = await linkedSpace();
+    expect((await sources(slug))[0]).toMatchObject({ truncated: true });
+    // Not the board, which comes first and which she only reads.
+    expect((await extensions(slug)).map((e) => e.name)).toEqual(['sales']);
+    // A first one comes before it in the list.
+    await add('acme/a-first', { 'skills/first/SKILL.md': skill('first') });
+    host.github.repository('acme/a-first', { alice: 'admin' });
+    host.github.installations.get(installation)!.shared.add('acme/a-first');
+    await read(slug);
+    expect((await extensions(slug)).map((e) => e.name)).toEqual(['first', 'sales']);
+    host.github.repository('acme/sales', { carol: 'admin' });
+    await read(slug);
+    expect((await sources(slug))[0].repositories.map((r: any) => [r.path, r.problem])).toEqual([
+      ['acme/a-first', null],
+      ['acme/sales', 'PERSON_LOST'],
+    ]);
+  });
+
+  it('refuses a token that could do more than read', async () => {
+    host.github.extraRights = { contents: 'write' };
+    const slug = await linkedSpace([numbers.sales]);
+    expect((await sources(slug))[0].problem).toBe('HOST_ERROR');
+    expect(await extensions(slug)).toEqual([]);
+  });
+
+  it('does not let a link serve another space, nor take a key', async () => {
+    const slug = await linkedSpace([numbers.sales]);
+    const other = await createSpace(bob, 'Other');
+    // Even by someone who writes in the database.
+    h.db
+      .prepare(
+        `INSERT INTO space_sources (space_id, kind, base, path, sealed_key, linked_by, new_audience, created_at)
+         SELECT (SELECT id FROM spaces WHERE slug = ?), kind, base, path, sealed_key, ?, 'admins', 'now' FROM space_sources`,
+      )
+      .run(other, ids.bob);
+    const [copied] = await sources(other, bob);
+    await options.reader.read(copied.id);
+    expect((await sources(other, bob))[0].problem).toBe('KEY_LOST');
+    expect(await extensions(other, bob)).toEqual([]);
+
+    const [source] = await sources(slug);
+    const change = (id: number, body: unknown) =>
+      h.call('PATCH', `/api/v1/spaces/${slug}/sources/${id}`, { token: alice, body });
+    expect((await change(source.id, { key: READ })).status).toBe(400);
+    const byKey = await linked(slug);
+    expect((await change(byKey, { relink: true })).status).toBe(400);
+    expect((await link(slug, { kind: 'github', address: `${host.url}/acme` })).status).toBe(400);
+    expect((await choose(slug, { installation, repositories: [numbers.sales] })).body.error.code).toBe(
+      'SOURCE_EXISTS',
+    );
+  });
+
+  it('is off when the server has no GitHub App', async () => {
+    const slug = await linkedSpace([numbers.sales]);
+    delete options.github;
+    options.reader = new SpaceReader({ db: h.db, secrets: options.secrets, rules: options.rules!, workDir });
+    expect((await h.call('GET', path(slug), { token: alice })).body.error.code).toBe('GITHUB_OFF');
+    expect((await choose(slug, { installation })).body.error.code).toBe('GITHUB_OFF');
+    expect((await h.call('GET', `/api/v1/spaces/${slug}/sources`, { token: alice })).body.github).toBe(false);
+    await read(slug);
+    expect((await sources(slug))[0].problem).toBe('GITHUB_OFF');
   });
 });

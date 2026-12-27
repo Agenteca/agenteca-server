@@ -17,6 +17,18 @@ export type SourceProblem =
   | 'KEY_LOST'
   /** Nothing at this address, or nothing this key can see: hosts give the same answer. */
   | 'SOURCE_NOT_FOUND'
+  /** GitHub did not confirm who someone is. */
+  | 'GITHUB_REFUSED'
+  /** This server no longer links GitHub. */
+  | 'GITHUB_OFF'
+  /** The person who linked it no longer administers it on GitHub, or no longer manages the space. */
+  | 'PERSON_LOST'
+  /** The GitHub App was taken off the account. */
+  | 'APP_REMOVED'
+  /** The account has put the GitHub App on hold. */
+  | 'APP_SUSPENDED'
+  /** The account no longer shares this repository with the GitHub App. */
+  | 'NOT_SHARED'
   | 'REPOSITORY_TOO_LARGE'
   | 'REPOSITORY_UNREADABLE';
 

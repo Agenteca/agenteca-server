@@ -297,16 +297,16 @@ export class GitHubStars {
   }
 }
 
-/** GitHub tokens of the open sessions, in memory only. */
-export class GitHubTokenStore {
-  private readonly tokens = new Map<string, { token: string; expiresAt: number }>();
+/** What GitHub gave for each open session, in memory only and for an hour. */
+export class SessionMemory<T> {
+  private readonly tokens = new Map<string, { value: T; expiresAt: number }>();
 
-  set(sessionHash: string, token: string, now = Date.now()): void {
+  set(sessionHash: string, value: T, now = Date.now()): void {
     this.prune(now);
-    this.tokens.set(sessionHash, { token, expiresAt: now + GITHUB_TOKEN_TTL_MS });
+    this.tokens.set(sessionHash, { value, expiresAt: now + GITHUB_TOKEN_TTL_MS });
   }
 
-  get(sessionHash: string | undefined, now = Date.now()): string | undefined {
+  get(sessionHash: string | undefined, now = Date.now()): T | undefined {
     if (!sessionHash) return undefined;
     const entry = this.tokens.get(sessionHash);
     if (!entry) return undefined;
@@ -314,7 +314,7 @@ export class GitHubTokenStore {
       this.tokens.delete(sessionHash);
       return undefined;
     }
-    return entry.token;
+    return entry.value;
   }
 
   delete(sessionHash: string): void {
@@ -325,6 +325,9 @@ export class GitHubTokenStore {
     for (const [k, v] of this.tokens) if (v.expiresAt <= now) this.tokens.delete(k);
   }
 }
+
+/** GitHub tokens of the open sessions. */
+export class GitHubTokenStore extends SessionMemory<string> {}
 
 /** Counts actions per key over a sliding window (in memory: it only slows down abuse). */
 export class RateLimiter {

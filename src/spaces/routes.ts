@@ -14,7 +14,7 @@ import type {
   UserRow,
 } from '../db.js';
 import type { User } from '../extensions.js';
-import { RateLimiter } from '../github.js';
+import { RateLimiter, type SessionMemory } from '../github.js';
 import { HttpError } from '../http-error.js';
 import {
   ContentCountsSchema,
@@ -28,12 +28,16 @@ import {
   ToolSchema,
 } from '../schemas.js';
 import { SourceError } from './errors.js';
+import { type GitHubApp, type GitHubPerson, readLink, writeLink } from './github-app.js';
 import {
   HOST_KINDS,
   type HostKind,
+  KEY_HOSTS,
+  type KeyHost,
   type KeyInfo,
   listRepositories,
   parseAddress,
+  type SourceAddress,
   sourceUrl,
 } from './hosts.js';
 import type { NetworkRules } from './network.js';
@@ -46,11 +50,15 @@ export interface SpacesOptions {
   secrets: SecretBox;
   reader: SpaceReader;
   rules?: NetworkRules;
+  /** Links GitHub repositories. Without it, a space reads the other hosts only. */
+  github?: GitHubApp;
 }
 
 export interface SpacesContext {
   db: Db;
   spaces: SpacesOptions | undefined;
+  /** Whom the GitHub App has recognised in each session: never in the database. */
+  people: SessionMemory<{ token: string; person: GitHubPerson }>;
   currentUser(c: Context<Env>): User;
   audit(
     c: Context<Env>,
@@ -62,7 +70,7 @@ export interface SpacesContext {
 }
 
 const MAX_SPACES_PER_ACCOUNT = 3;
-const MAX_SOURCES = 20;
+const MAX_SOURCES = 50;
 const MAX_MEMBERS = 500;
 const MAX_INVITATIONS = 100;
 const MAX_TEAMS = 100;
@@ -99,7 +107,7 @@ const SpaceSchema = z
   .openapi('Space');
 const ProblemSchema = z.string().nullable().openapi({
   description:
-    'Why it could not be read: `KEY_REFUSED`, `KEY_CAN_WRITE`, `KEY_MISSING_RIGHT`, `KEY_LOST`, `SOURCE_NOT_FOUND`, `HOST_UNREACHABLE`, `HOST_ERROR`, `ADDRESS_INVALID`, `ADDRESS_NOT_PUBLIC`, `REPOSITORY_TOO_LARGE` or `REPOSITORY_UNREADABLE`.',
+    'Why it could not be read: `KEY_REFUSED`, `KEY_CAN_WRITE`, `KEY_MISSING_RIGHT`, `KEY_LOST`, `SOURCE_NOT_FOUND`, `HOST_UNREACHABLE`, `HOST_ERROR`, `ADDRESS_INVALID`, `ADDRESS_NOT_PUBLIC`, `REPOSITORY_TOO_LARGE` or `REPOSITORY_UNREADABLE`. On GitHub, also `PERSON_LOST`, `APP_REMOVED`, `APP_SUSPENDED`, `NOT_SHARED` or `GITHUB_OFF`.',
 });
 const SourceSchema = z
   .object({
@@ -109,6 +117,10 @@ const SourceSchema = z
     path: z.string(),
     keyCanWrite: z.boolean().nullable().openapi({ description: 'Null when the host does not say.' }),
     keyExpiresAt: z.string().nullable(),
+    githubLogin: z.string().nullable().openapi({
+      description:
+        'On GitHub, the person by whose rights the repositories are read: only for as long as they administer them there, and the space here.',
+    }),
     newAudience: AudienceSchema.openapi({
       description: 'Who sees at once the extensions found from now on.',
     }),
@@ -224,7 +236,10 @@ const refusals = { 401: errors[401], 403: errors[403], 404: errors[404] };
  * Private spaces of companies. Everything here is for signed-in people, and a space answers only to its
  * members: for anyone else, the administrators of the server included, it does not exist.
  */
-export function mountSpaces(app: OpenAPIHono<Env>, { db, spaces, currentUser, audit }: SpacesContext): void {
+export function mountSpaces(
+  app: OpenAPIHono<Env>,
+  { db, spaces, people, currentUser, audit }: SpacesContext,
+): void {
   // Each address given by a person makes the server call another one.
   const checks = new RateLimiter(30, 60 * 60 * 1000);
 
@@ -337,6 +352,7 @@ export function mountSpaces(app: OpenAPIHono<Env>, { db, spaces, currentUser, au
     path: s.path,
     keyCanWrite: s.key_can_write === null ? null : s.key_can_write === 1,
     keyExpiresAt: s.key_expires_at,
+    githubLogin: s.github_login,
     newAudience: { who: s.new_audience, teams: teamsOf('source', s.id, s.space_id) },
     reading: spaces?.reader.isReading(s.id) ?? false,
     problem: s.problem,
@@ -723,14 +739,23 @@ export function mountSpaces(app: OpenAPIHono<Env>, { db, spaces, currentUser, au
       summary: 'Repositories linked to a private space (its administrators)',
       security,
       request: { params: z.object({ slug: Slug }) },
-      responses: { 200: json(z.object({ items: z.array(SourceSchema) }), 'Repositories'), ...refusals },
+      responses: {
+        200: json(
+          z.object({
+            items: z.array(SourceSchema),
+            github: z.boolean().openapi({ description: 'This server can link GitHub repositories.' }),
+          }),
+          'Repositories',
+        ),
+        ...refusals,
+      },
     }),
     (c) => {
       const { space } = managed(c, c.req.valid('param').slug, 'space.sources.list');
       const rows = db
         .prepare('SELECT * FROM space_sources WHERE space_id = ? ORDER BY id')
         .all(space.id) as SpaceSourceRow[];
-      return c.json({ items: rows.map(sourceDto) }, 200);
+      return c.json({ items: rows.map(sourceDto), github: enabled().github !== undefined }, 200);
     },
   );
 
@@ -741,8 +766,26 @@ export function mountSpaces(app: OpenAPIHono<Env>, { db, spaces, currentUser, au
     if (!row) throw new HttpError(404, 'NOT_FOUND', `source ${sourceId} not found`);
     return row;
   };
+  /** Whether an address is linked, by itself or by a group that still reads it. */
+  const isLinked = (space: SpaceRow, { base, path }: Pick<SourceAddress, 'base' | 'path'>): boolean =>
+    db
+      .prepare(
+        `SELECT 1 FROM space_sources s WHERE s.space_id = @space AND s.base = @base AND (s.path = @path OR EXISTS (
+           SELECT 1 FROM space_repositories r
+           WHERE r.source_id = s.id AND r.path = @path
+             AND 'PERSON_LOST' NOT IN (COALESCE(r.problem, ''), COALESCE(s.problem, ''))))`,
+      )
+      .get({ space: space.id, base, path }) !== undefined;
+  /** Each address once in a space, and not too many of them. */
+  const assertRoom = (space: SpaceRow, added: Array<Pick<SourceAddress, 'base' | 'path'>>): void => {
+    if (added.some((s) => isLinked(space, s)))
+      throw new HttpError(409, 'SOURCE_EXISTS', 'this address is already linked to the space');
+    const linked = count('SELECT COUNT(*) AS n FROM space_sources WHERE space_id = ?', space.id);
+    if (linked + added.length > MAX_SOURCES)
+      throw new HttpError(409, 'TOO_MANY_SOURCES', `a space links ${MAX_SOURCES} addresses at most`);
+  };
   /** Tries a key on its host, and refuses one that could change the repositories. */
-  const checkKey = async (address: Parameters<typeof sourceUrl>[0], key: string): Promise<KeyInfo> => {
+  const checkKey = async (address: SourceAddress<KeyHost>, key: string): Promise<KeyInfo> => {
     const listing = await listRepositories(address, key, enabled().rules).catch(refused);
     if (listing.key.canWrite)
       throw new HttpError(
@@ -766,7 +809,7 @@ export function mountSpaces(app: OpenAPIHono<Env>, { db, spaces, currentUser, au
         params: z.object({ slug: Slug }),
         ...body(
           z.object({
-            kind: z.enum(HOST_KINDS),
+            kind: z.enum(KEY_HOSTS),
             address: z.string().trim().min(1).max(1000),
             key: Key,
             newAudience: AudienceChoice.default({ who: 'admins', teams: [] }),
@@ -793,29 +836,19 @@ export function mountSpaces(app: OpenAPIHono<Env>, { db, spaces, currentUser, au
       } catch (e) {
         return refused(e);
       }
-      const assertRoom = (): void => {
-        if (
-          db
-            .prepare('SELECT 1 FROM space_sources WHERE space_id = ? AND base = ? AND path = ?')
-            .get(space.id, source.base, source.path)
-        )
-          throw new HttpError(409, 'SOURCE_EXISTS', 'this address is already linked to the space');
-        if (count('SELECT COUNT(*) AS n FROM space_sources WHERE space_id = ?', space.id) >= MAX_SOURCES)
-          throw new HttpError(409, 'TOO_MANY_SOURCES', `a space links ${MAX_SOURCES} addresses at most`);
-      };
-      assertRoom();
+      assertRoom(space, [source]);
       takeCheck(user);
       const info = await checkKey(source, key);
       // The space, and the rights of this person in it, can have changed while the host was answering.
       managed(c, space.slug, 'space.source.add');
-      assertRoom();
+      assertRoom(space, [source]);
       // A team can have been deleted in the meantime too.
       const teams = knownTeams(space, newAudience.teams);
       const row = db.transaction(() => {
         const row = db
           .prepare(
-            `INSERT INTO space_sources (space_id, kind, base, path, sealed_key, new_audience, created_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING *`,
+            `INSERT INTO space_sources (space_id, kind, base, path, sealed_key, linked_by, new_audience, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING *`,
           )
           .get(
             space.id,
@@ -823,6 +856,7 @@ export function mountSpaces(app: OpenAPIHono<Env>, { db, spaces, currentUser, au
             source.base,
             source.path,
             secrets.seal(key, keyPurpose({ space_id: space.id, kind, base: source.base })),
+            user.id,
             newAudience.who,
             new Date().toISOString(),
           ) as SpaceSourceRow;
@@ -846,10 +880,18 @@ export function mountSpaces(app: OpenAPIHono<Env>, { db, spaces, currentUser, au
       path: '/api/v1/spaces/{slug}/sources/{id}',
       tags: ['Spaces'],
       summary: 'Replaces the key of linked repositories, or chooses who sees what is found next',
+      description:
+        'On GitHub there is no key: with `relink`, the repositories are read from now on by your rights, once you have signed in with the GitHub App (`…/github/sign-in`).',
       security,
       request: {
         params: z.object({ slug: Slug, id: id('id') }),
-        ...body(z.object({ key: Key.optional(), newAudience: AudienceChoice.optional() })),
+        ...body(
+          z.object({
+            key: Key.optional(),
+            relink: z.literal(true).optional(),
+            newAudience: AudienceChoice.optional(),
+          }),
+        ),
       },
       responses: {
         200: json(SourceSchema, 'Repositories'),
@@ -864,15 +906,44 @@ export function mountSpaces(app: OpenAPIHono<Env>, { db, spaces, currentUser, au
       const { space, user } = managed(c, params.slug, 'space.source.update');
       const { secrets, reader } = enabled();
       const source = sourceOf(space, params.id);
-      const { key, newAudience } = c.req.valid('json');
+      const { key, relink, newAudience } = c.req.valid('json');
+      const { kind, base, path } = source;
+      if (kind === 'github' ? key !== undefined : relink)
+        throw new HttpError(400, 'VALIDATION', 'GitHub is linked again with `relink`, the others with a key');
       if (newAudience) knownTeams(space, newAudience.teams);
-      if (key !== undefined) {
+      if (relink) {
         takeCheck(user);
-        const info = await checkKey(source, key);
+        const { github, person, accounts } = await recognised(c);
+        const kept = secrets.open(source.sealed_key, keyPurpose(source));
+        const before = kept === undefined ? undefined : readLink(kept);
+        const account = accounts.find((a) =>
+          before?.repository === undefined
+            ? a.login.toLowerCase() === path.toLowerCase() && a.repositories.length > 0
+            : a.repositories.some((r) => r.id === before.repository),
+        );
+        if (!before || !account)
+          throw new HttpError(422, 'NOT_YOURS', 'you do not administer these repositories on GitHub');
         managed(c, space.slug, 'space.source.update');
         sourceOf(space, source.id);
-        db.prepare('UPDATE space_sources SET sealed_key = ?, problem = NULL WHERE id = ?').run(
+        const { repository } = before;
+        const link = { installation: account.installation, person, ...(repository ? { repository } : {}) };
+        db.prepare(
+          'UPDATE space_sources SET sealed_key = ?, linked_by = ?, github_login = ?, problem = NULL WHERE id = ?',
+        ).run(secrets.seal(writeLink(link), keyPurpose(source)), user.id, person.login, source.id);
+        audit(c, 'space.source.relink', 'success', space.slug, {
+          source: sourceUrl({ kind, base: github.site, path }),
+          github: person.login,
+        });
+        void reader.readAgain(source.id);
+      }
+      if (key !== undefined && kind !== 'github') {
+        takeCheck(user);
+        const info = await checkKey({ kind, base, path }, key);
+        managed(c, space.slug, 'space.source.update');
+        sourceOf(space, source.id);
+        db.prepare('UPDATE space_sources SET sealed_key = ?, linked_by = ?, problem = NULL WHERE id = ?').run(
           secrets.seal(key, keyPurpose(source)),
+          user.id,
           source.id,
         );
         saveKeyInfo(db, source.id, info);
@@ -935,6 +1006,240 @@ export function mountSpaces(app: OpenAPIHono<Env>, { db, spaces, currentUser, au
     },
   );
 
+  // --- GitHub --------------------------------------------------------------------
+
+  const linksGitHub = (): GitHubApp => {
+    const { github } = enabled();
+    if (!github) throw new HttpError(404, 'GITHUB_OFF', 'this server does not link GitHub repositories');
+    return github;
+  };
+  /** The person that GitHub has recognised in this session, and what they administer there now. */
+  const recognised = async (c: Context<Env>) => {
+    const github = linksGitHub();
+    const known = people.get(c.get('tokenHash'));
+    if (!known) throw new HttpError(403, 'GITHUB_SIGN_IN_REQUIRED', 'sign in with the GitHub App first');
+    try {
+      return { github, person: known.person, accounts: await github.accounts(known.token) };
+    } catch (e) {
+      // Withdrawn on GitHub, or too old.
+      if (e instanceof SourceError && e.code === 'GITHUB_REFUSED') {
+        people.delete(c.get('tokenHash')!);
+        throw new HttpError(403, 'GITHUB_SIGN_IN_REQUIRED', 'sign in with the GitHub App again');
+      }
+      return refused(e);
+    }
+  };
+
+  app.openapi(
+    createRoute({
+      method: 'get',
+      path: '/api/v1/spaces/{slug}/github',
+      tags: ['Spaces'],
+      summary: 'GitHub repositories that can be linked to a private space (its administrators)',
+      description:
+        'Nothing until you have signed in with the GitHub App of this server. Then, of the repositories that each account shares with the app, only those that you administer on GitHub.',
+      security,
+      request: { params: z.object({ slug: Slug }) },
+      responses: {
+        200: json(
+          z.object({
+            clientId: z.string(),
+            authorizeUrl: z.string(),
+            login: z.string().nullable().openapi({ description: 'Your GitHub login, once signed in.' }),
+            installUrl: z.string().nullable().openapi({
+              description: 'Where to install the app on an account, or change the repositories it shares.',
+            }),
+            accounts: z.array(
+              z.object({
+                installation: z.number().int(),
+                login: z.string(),
+                linked: z.boolean().openapi({
+                  description:
+                    'Linked as a whole, by the rights of the person who did it: some of yours may not be.',
+                }),
+                suspended: z.boolean(),
+                truncated: z.boolean(),
+                repositories: z.array(
+                  z.object({ id: z.number().int(), path: z.string(), linked: z.boolean() }),
+                ),
+              }),
+            ),
+          }),
+          'GitHub',
+        ),
+        ...refusals,
+        422: errors[422],
+      },
+    }),
+    async (c) => {
+      const { space } = managed(c, c.req.valid('param').slug, 'space.github.list');
+      const github = linksGitHub();
+      const { clientId, authorizeUrl, site } = github;
+      if (!people.get(c.get('tokenHash')))
+        return c.json({ clientId, authorizeUrl, login: null, installUrl: null, accounts: [] }, 200);
+      const { person, accounts } = await recognised(c);
+      const installUrl = await github.installUrl().catch(refused);
+      return c.json(
+        {
+          clientId,
+          authorizeUrl,
+          login: person.login,
+          installUrl,
+          accounts: accounts.map((a) => ({
+            ...a,
+            linked: isLinked(space, { base: site, path: a.login }),
+            repositories: a.repositories.map((r) => ({
+              ...r,
+              linked: isLinked(space, { base: site, path: r.path }),
+            })),
+          })),
+        },
+        200,
+      );
+    },
+  );
+
+  app.openapi(
+    createRoute({
+      method: 'post',
+      path: '/api/v1/spaces/{slug}/github/sign-in',
+      tags: ['Spaces'],
+      summary: 'Recognises on GitHub the person who links repositories',
+      description:
+        'Takes the code that GitHub gave after the sign-in with the GitHub App, with its PKCE verifier. It has to be the GitHub account of your session here. What GitHub gives in exchange stays in memory for one hour at most, never stored.',
+      security,
+      request: {
+        params: z.object({ slug: Slug }),
+        ...body(
+          z.object({
+            code: z.string().min(1).max(200),
+            verifier: z.string().regex(/^[\w.~-]{43,128}$/),
+            redirectUri: z.string().url(),
+          }),
+        ),
+      },
+      responses: {
+        200: json(z.object({ login: z.string() }), 'Recognised'),
+        400: errors[400],
+        ...refusals,
+        422: errors[422],
+        429: errors[429],
+      },
+    }),
+    async (c) => {
+      const { space, user } = managed(c, c.req.valid('param').slug, 'space.github.sign-in');
+      const github = linksGitHub();
+      const { code, verifier, redirectUri } = c.req.valid('json');
+      takeCheck(user);
+      const found = await github.signIn(code, verifier, redirectUri).catch(refused);
+      const own = userRow(user.id)?.github_id ?? null;
+      if (own !== null && own !== found.person.id) {
+        audit(c, 'space.github.sign-in', 'denied', space.slug, { github: found.person.login });
+        throw new HttpError(403, 'GITHUB_OTHER_ACCOUNT', 'this is not the GitHub account you signed in with');
+      }
+      managed(c, space.slug, 'space.github.sign-in');
+      people.set(c.get('tokenHash')!, found);
+      audit(c, 'space.github.sign-in', 'success', space.slug, { github: found.person.login });
+      return c.json({ login: found.person.login }, 200);
+    },
+  );
+
+  app.openapi(
+    createRoute({
+      method: 'post',
+      path: '/api/v1/spaces/{slug}/github',
+      tags: ['Spaces'],
+      summary: 'Links GitHub repositories to a private space',
+      description:
+        'Those named in `repositories`, or without it every repository of the account that you administer, those shared later included. GitHub is asked again whether you administer them, now and at every reading.',
+      security,
+      request: {
+        params: z.object({ slug: Slug }),
+        ...body(
+          z.object({
+            installation: z.number().int().positive(),
+            repositories: z.array(z.number().int().positive()).min(1).max(1000).optional(),
+            newAudience: AudienceChoice.default({ who: 'admins', teams: [] }),
+          }),
+        ),
+      },
+      responses: {
+        201: json(z.object({ items: z.array(SourceSchema) }), 'Repositories linked'),
+        400: errors[400],
+        ...refusals,
+        409: errors[409],
+        422: errors[422],
+        429: errors[429],
+      },
+    }),
+    async (c) => {
+      const { space, user } = managed(c, c.req.valid('param').slug, 'space.source.add');
+      const { secrets, reader } = enabled();
+      const { installation, repositories, newAudience } = c.req.valid('json');
+      knownTeams(space, newAudience.teams);
+      takeCheck(user);
+      const { github, person, accounts } = await recognised(c);
+      const account = accounts.find((a) => a.installation === installation);
+      const wanted = repositories && new Set(repositories);
+      const chosen = account?.repositories.filter((r) => !wanted || wanted.has(r.id)) ?? [];
+      // Never a part of what was asked for, and the same answer whatever the reason.
+      if (!account || chosen.length === 0 || (wanted && chosen.length !== wanted.size)) {
+        audit(c, 'space.source.add', 'denied', space.slug, { installation, github: person.login });
+        throw new HttpError(422, 'NOT_YOURS', 'you do not administer these repositories on GitHub');
+      }
+      const base = github.site;
+      const kind = 'github' as const;
+      const added: Array<{ path: string; repository?: number }> = wanted
+        ? chosen.map((r) => ({ path: r.path, repository: r.id }))
+        : [{ path: account.login }];
+      managed(c, space.slug, 'space.source.add');
+      assertRoom(
+        space,
+        added.map(({ path }) => ({ base, path })),
+      );
+      const teams = knownTeams(space, newAudience.teams);
+      const rows = db.transaction(() =>
+        added.map(({ path, repository }) => {
+          const link = { installation, person, ...(repository ? { repository } : {}) };
+          const row = db
+            .prepare(
+              `INSERT INTO space_sources (space_id, kind, base, path, sealed_key, key_can_write, linked_by,
+                 github_login, new_audience, created_at)
+               VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?, ?) RETURNING *`,
+            )
+            .get(
+              space.id,
+              kind,
+              base,
+              path,
+              secrets.seal(writeLink(link), keyPurpose({ space_id: space.id, kind, base })),
+              user.id,
+              person.login,
+              newAudience.who,
+              new Date().toISOString(),
+            ) as SpaceSourceRow;
+          setAudience('source', row.id, newAudience.who, teams);
+          // What a group had read by the rights of someone who has lost them: this link replaces it.
+          db.prepare(
+            `DELETE FROM space_repositories WHERE path = ? AND source_id IN (
+               SELECT id FROM space_sources WHERE space_id = ? AND base = ? AND id <> ?)`,
+          ).run(path, space.id, base, row.id);
+          return row;
+        }),
+      )();
+      for (const row of rows) {
+        audit(c, 'space.source.add', 'success', space.slug, {
+          source: sourceUrl(row),
+          github: person.login,
+          who: newAudience.who,
+          teams,
+        });
+        void reader.read(row.id);
+      }
+      return c.json({ items: rows.map((row) => sourceDto(sourceOf(space, row.id))) }, 201);
+    },
+  );
+
   // --- People ------------------------------------------------------------------
 
   app.openapi(
@@ -981,6 +1286,13 @@ export function mountSpaces(app: OpenAPIHono<Env>, { db, spaces, currentUser, au
     void db
       .prepare('DELETE FROM space_invitations WHERE space_id = ? AND created_by = ?')
       .run(space.id, userId);
+  /** What GitHub gave by the rights of this person is not read any more: someone else can link it again. */
+  const stopReadingFor = (space: SpaceRow, userId: number): void =>
+    void db
+      .prepare(
+        "UPDATE space_sources SET problem = 'PERSON_LOST' WHERE space_id = ? AND linked_by = ? AND kind = 'github'",
+      )
+      .run(space.id, userId);
   const memberOf = (space: SpaceRow, userId: number): SpaceRole => {
     const role = roleIn(space.id, userId);
     if (!role) throw new HttpError(404, 'NOT_FOUND', 'this person is not in the space');
@@ -1012,7 +1324,10 @@ export function mountSpaces(app: OpenAPIHono<Env>, { db, spaces, currentUser, au
           space.id,
           params.userId,
         );
-        if (role !== 'admin') forgetInvitationsBy(space, params.userId);
+        if (role !== 'admin') {
+          forgetInvitationsBy(space, params.userId);
+          stopReadingFor(space, params.userId);
+        }
       })();
       audit(c, 'space.member.role', 'success', space.slug, { userId: params.userId, role });
       return c.json({ ok: true as const }, 200);
@@ -1043,6 +1358,7 @@ export function mountSpaces(app: OpenAPIHono<Env>, { db, spaces, currentUser, au
           params.userId,
         );
         forgetInvitationsBy(own.space, params.userId);
+        stopReadingFor(own.space, params.userId);
       })();
       audit(c, 'space.member.remove', 'success', own.space.slug, { userId: params.userId });
       return c.json({ ok: true as const }, 200);
@@ -1413,6 +1729,7 @@ function newSlug(name: string): string {
 function folderUrl(kind: HostKind, repository: string, commit: string | null, folder: string): string {
   if (!commit) return repository;
   const at = folder.split('/').map(encodeURIComponent).join('/');
+  if (kind === 'github') return `${repository}/tree/${commit}/${at}`;
   if (kind === 'gitlab') return `${repository}/-/tree/${commit}/${at}`;
   if (kind === 'bitbucket') return `${repository}/src/${commit}/${at}`;
   return `${repository}/browse/${at}?at=${commit}`;

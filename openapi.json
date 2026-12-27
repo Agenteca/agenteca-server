@@ -2026,6 +2026,7 @@
           "kind": {
             "type": "string",
             "enum": [
+              "github",
               "gitlab",
               "bitbucket",
               "bitbucket-server"
@@ -2050,6 +2051,13 @@
               "null"
             ]
           },
+          "githubLogin": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "On GitHub, the person by whose rights the repositories are read: only for as long as they administer them there, and the space here."
+          },
           "newAudience": {
             "allOf": [
               {
@@ -2068,7 +2076,7 @@
               "string",
               "null"
             ],
-            "description": "Why it could not be read: `KEY_REFUSED`, `KEY_CAN_WRITE`, `KEY_MISSING_RIGHT`, `KEY_LOST`, `SOURCE_NOT_FOUND`, `HOST_UNREACHABLE`, `HOST_ERROR`, `ADDRESS_INVALID`, `ADDRESS_NOT_PUBLIC`, `REPOSITORY_TOO_LARGE` or `REPOSITORY_UNREADABLE`."
+            "description": "Why it could not be read: `KEY_REFUSED`, `KEY_CAN_WRITE`, `KEY_MISSING_RIGHT`, `KEY_LOST`, `SOURCE_NOT_FOUND`, `HOST_UNREACHABLE`, `HOST_ERROR`, `ADDRESS_INVALID`, `ADDRESS_NOT_PUBLIC`, `REPOSITORY_TOO_LARGE` or `REPOSITORY_UNREADABLE`. On GitHub, also `PERSON_LOST`, `APP_REMOVED`, `APP_SUSPENDED`, `NOT_SHARED` or `GITHUB_OFF`."
           },
           "truncated": {
             "type": "boolean",
@@ -2099,7 +2107,7 @@
                     "string",
                     "null"
                   ],
-                  "description": "Why it could not be read: `KEY_REFUSED`, `KEY_CAN_WRITE`, `KEY_MISSING_RIGHT`, `KEY_LOST`, `SOURCE_NOT_FOUND`, `HOST_UNREACHABLE`, `HOST_ERROR`, `ADDRESS_INVALID`, `ADDRESS_NOT_PUBLIC`, `REPOSITORY_TOO_LARGE` or `REPOSITORY_UNREADABLE`."
+                  "description": "Why it could not be read: `KEY_REFUSED`, `KEY_CAN_WRITE`, `KEY_MISSING_RIGHT`, `KEY_LOST`, `SOURCE_NOT_FOUND`, `HOST_UNREACHABLE`, `HOST_ERROR`, `ADDRESS_INVALID`, `ADDRESS_NOT_PUBLIC`, `REPOSITORY_TOO_LARGE` or `REPOSITORY_UNREADABLE`. On GitHub, also `PERSON_LOST`, `APP_REMOVED`, `APP_SUSPENDED`, `NOT_SHARED` or `GITHUB_OFF`."
                 },
                 "unread": {
                   "type": "array",
@@ -2152,6 +2160,7 @@
           "path",
           "keyCanWrite",
           "keyExpiresAt",
+          "githubLogin",
           "newAudience",
           "reading",
           "problem",
@@ -7983,10 +7992,15 @@
                       "items": {
                         "$ref": "#/components/schemas/SpaceSource"
                       }
+                    },
+                    "github": {
+                      "type": "boolean",
+                      "description": "This server can link GitHub repositories."
                     }
                   },
                   "required": [
-                    "items"
+                    "items",
+                    "github"
                   ]
                 }
               }
@@ -8174,6 +8188,7 @@
           "Spaces"
         ],
         "summary": "Replaces the key of linked repositories, or chooses who sees what is found next",
+        "description": "On GitHub there is no key: with `relink`, the repositories are read from now on by your rights, once you have signed in with the GitHub App (`…/github/sign-in`).",
         "security": [
           {
             "bearerAuth": []
@@ -8210,6 +8225,12 @@
                   "key": {
                     "type": "string",
                     "pattern": "^[\\x21-\\x7e]{8,4096}$"
+                  },
+                  "relink": {
+                    "type": "boolean",
+                    "enum": [
+                      true
+                    ]
                   },
                   "newAudience": {
                     "$ref": "#/components/schemas/SpaceAudienceChoice"
@@ -8445,6 +8466,451 @@
           },
           "404": {
             "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/spaces/{slug}/github": {
+      "get": {
+        "tags": [
+          "Spaces"
+        ],
+        "summary": "GitHub repositories that can be linked to a private space (its administrators)",
+        "description": "Nothing until you have signed in with the GitHub App of this server. Then, of the repositories that each account shares with the app, only those that you administer on GitHub.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+              "example": "acme-7k2d"
+            },
+            "required": true,
+            "name": "slug",
+            "in": "path"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "GitHub",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "clientId": {
+                      "type": "string"
+                    },
+                    "authorizeUrl": {
+                      "type": "string"
+                    },
+                    "login": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "description": "Your GitHub login, once signed in."
+                    },
+                    "installUrl": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "description": "Where to install the app on an account, or change the repositories it shares."
+                    },
+                    "accounts": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "installation": {
+                            "type": "integer"
+                          },
+                          "login": {
+                            "type": "string"
+                          },
+                          "linked": {
+                            "type": "boolean",
+                            "description": "Linked as a whole, by the rights of the person who did it: some of yours may not be."
+                          },
+                          "suspended": {
+                            "type": "boolean"
+                          },
+                          "truncated": {
+                            "type": "boolean"
+                          },
+                          "repositories": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "id": {
+                                  "type": "integer"
+                                },
+                                "path": {
+                                  "type": "string"
+                                },
+                                "linked": {
+                                  "type": "boolean"
+                                }
+                              },
+                              "required": [
+                                "id",
+                                "path",
+                                "linked"
+                              ]
+                            }
+                          }
+                        },
+                        "required": [
+                          "installation",
+                          "login",
+                          "linked",
+                          "suspended",
+                          "truncated",
+                          "repositories"
+                        ]
+                      }
+                    }
+                  },
+                  "required": [
+                    "clientId",
+                    "authorizeUrl",
+                    "login",
+                    "installUrl",
+                    "accounts"
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Insufficient rights",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable content",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "Spaces"
+        ],
+        "summary": "Links GitHub repositories to a private space",
+        "description": "Those named in `repositories`, or without it every repository of the account that you administer, those shared later included. GitHub is asked again whether you administer them, now and at every reading.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+              "example": "acme-7k2d"
+            },
+            "required": true,
+            "name": "slug",
+            "in": "path"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "installation": {
+                    "type": "integer",
+                    "exclusiveMinimum": 0
+                  },
+                  "repositories": {
+                    "type": "array",
+                    "items": {
+                      "type": "integer",
+                      "exclusiveMinimum": 0
+                    },
+                    "minItems": 1,
+                    "maxItems": 1000
+                  },
+                  "newAudience": {
+                    "$ref": "#/components/schemas/SpaceAudienceChoice"
+                  }
+                },
+                "required": [
+                  "installation"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Repositories linked",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/SpaceSource"
+                      }
+                    }
+                  },
+                  "required": [
+                    "items"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Insufficient rights",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable content",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/spaces/{slug}/github/sign-in": {
+      "post": {
+        "tags": [
+          "Spaces"
+        ],
+        "summary": "Recognises on GitHub the person who links repositories",
+        "description": "Takes the code that GitHub gave after the sign-in with the GitHub App, with its PKCE verifier. It has to be the GitHub account of your session here. What GitHub gives in exchange stays in memory for one hour at most, never stored.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+              "example": "acme-7k2d"
+            },
+            "required": true,
+            "name": "slug",
+            "in": "path"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "code": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 200
+                  },
+                  "verifier": {
+                    "type": "string",
+                    "pattern": "^[\\w.~-]{43,128}$"
+                  },
+                  "redirectUri": {
+                    "type": "string",
+                    "format": "uri"
+                  }
+                },
+                "required": [
+                  "code",
+                  "verifier",
+                  "redirectUri"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Recognised",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "login": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "login"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Insufficient rights",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable content",
             "content": {
               "application/json": {
                 "schema": {

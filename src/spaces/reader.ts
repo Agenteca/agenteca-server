@@ -4,7 +4,14 @@ import type { Db, SpaceRepositoryRow, SpaceSourceRow } from '../db.js';
 import { SourceError, type SourceProblem } from './errors.js';
 import { type Findings, findExtensions } from './find.js';
 import { type CopyLimits, PrivateRepository } from './git.js';
-import { gitAuthorization, type HostRepository, type KeyInfo, listRepositories } from './hosts.js';
+import { type GitHubApp, type GitHubListing, readLink } from './github-app.js';
+import {
+  gitAuthorization,
+  type HostRepository,
+  type KeyInfo,
+  type Listing,
+  listRepositories,
+} from './hosts.js';
 import type { NetworkRules } from './network.js';
 import type { SecretBox } from './secrets.js';
 
@@ -15,6 +22,8 @@ export interface SpaceReaderOptions {
   workDir: string;
   rules?: NetworkRules;
   limits?: CopyLimits;
+  /** Reads the repositories linked with GitHub. */
+  github?: GitHubApp;
   /** Repositories read in one source. */
   maxRepositories?: number;
   log?: (line: string) => void;
@@ -25,6 +34,13 @@ const READER = 1;
 const COPY = 'space-';
 /** Sources read at the same time. */
 const MAX_READINGS = 2;
+
+/** Someone took the repositories back, on GitHub: what was read from them goes. */
+const WITHDRAWN: ReadonlySet<SourceProblem> = new Set(['APP_REMOVED', 'NOT_SHARED']);
+/** The host says that a repository is not there for us; anything else can be a passing failure. */
+const GONE: ReadonlySet<SourceProblem> = new Set(['SOURCE_NOT_FOUND', ...WITHDRAWN]);
+
+type Seen = 'seen' | 'refused' | 'gone';
 
 /** What a key may open: this host, for this space, and nothing else. */
 export const keyPurpose = (s: Pick<SpaceSourceRow, 'space_id' | 'kind' | 'base'>): string =>
@@ -105,33 +121,58 @@ export class SpaceReader {
         .run(problem, new Date().toISOString(), id);
     const key = this.o.secrets.open(source.sealed_key, keyPurpose(source));
     if (key === undefined) return failed('KEY_LOST');
-    let listing;
+    if (!this.isStillManaged(source)) return failed('PERSON_LOST');
+    let listing: Listing & Partial<GitHubListing>;
     try {
-      listing = await listRepositories(source, key, this.o.rules, this.o.maxRepositories);
+      listing = await this.list(source, key);
     } catch (e) {
-      return failed(problemOf(e));
+      const problem = problemOf(e);
+      if (!this.isCurrent(source)) return;
+      if (WITHDRAWN.has(problem)) db.prepare('DELETE FROM space_repositories WHERE source_id = ?').run(id);
+      return failed(problem);
     }
+    // Unlinked, or linked again by someone else, while the host was answering.
+    if (!this.isCurrent(source)) return;
     saveKeyInfo(db, id, listing.key);
+    if (listing.person)
+      db.prepare('UPDATE space_sources SET github_login = ? WHERE id = ?').run(listing.person.login, id);
     // The rights of a key can be widened after it was given.
     if (listing.key.canWrite) return failed('KEY_CAN_WRITE');
 
+    this.followNames(source, key, listing.repositories);
+    const elsewhere = new Set(
+      listing.repositories.filter((r) => this.isReadElsewhere(source, r.path)).map((r) => r.path),
+    );
+    listing.repositories = listing.repositories.filter((r) => !elsewhere.has(r.path));
+    for (const path of elsewhere)
+      db.prepare('DELETE FROM space_repositories WHERE source_id = ? AND path = ?').run(id, path);
     const known = db
       .prepare('SELECT * FROM space_repositories WHERE source_id = ?')
       .all(id) as SpaceRepositoryRow[];
     const paths = new Set(listing.repositories.map((r) => r.path));
+    const refused = new Set(listing.refused);
     // Gone from the group, or no longer shown to the key: its extensions go too.
     for (const r of known) {
       if (paths.has(r.path)) continue;
+      let found: Seen = refused.has(r.path) ? 'refused' : 'gone';
       // A group too large to be read whole: it may only be beyond what was listed.
-      if (listing.truncated && (await this.isStillSeen(source, r.path, key))) continue;
-      db.prepare('DELETE FROM space_repositories WHERE id = ?').run(r.id);
+      if (found === 'gone' && listing.truncated) found = await this.lookFor(source, r.path, key);
+      // Still shared, but its person has lost their right on it: no longer read, until someone links it again.
+      if (found === 'refused')
+        db.prepare("UPDATE space_repositories SET problem = 'PERSON_LOST', read_at = ? WHERE id = ?").run(
+          new Date().toISOString(),
+          r.id,
+        );
+      else if (found === 'gone') db.prepare('DELETE FROM space_repositories WHERE id = ?').run(r.id);
     }
+    if (paths.size === 0 && refused.size > 0) return failed('PERSON_LOST');
     for (const repository of listing.repositories) {
       // Unlinked meanwhile, or given another key: this reading no longer has a reason to be.
-      if (this.source(id)?.sealed_key !== source.sealed_key) return;
+      if (!this.isCurrent(source)) return;
       const before = known.find((r) => r.path === repository.path);
-      await this.readRepository(source, repository, before, gitAuthorization(source.kind, key));
+      await this.readRepository(source, repository, before, key);
     }
+    if (!this.isCurrent(source)) return;
     db.prepare('UPDATE space_sources SET problem = NULL, truncated = ?, read_at = ? WHERE id = ?').run(
       listing.truncated ? 1 : 0,
       new Date().toISOString(),
@@ -139,13 +180,109 @@ export class SpaceReader {
     );
   }
 
+  /**
+   * A repository that has only changed its name keeps what was decided on its extensions. Another one that
+   * has taken its name does not inherit it. Only GitHub says which is which.
+   */
+  private followNames(source: SpaceSourceRow, key: string, repositories: HostRepository[]): void {
+    const { db } = this.o;
+    const [first] = repositories;
+    if (source.kind === 'github' && first) {
+      // The link has the name of its repository, or of the account they are all on.
+      const path = readLink(key)?.repository ? first.path : first.path.split('/')[0]!;
+      const { changes } = db
+        .prepare('UPDATE OR IGNORE space_sources SET path = ? WHERE id = ?')
+        .run(path, source.id);
+      if (changes) source.path = path;
+    }
+    const known = db
+      .prepare('SELECT id, path, host_id FROM space_repositories WHERE source_id = ? AND host_id IS NOT NULL')
+      .all(source.id) as Array<Pick<SpaceRepositoryRow, 'id' | 'path' | 'host_id'>>;
+    const byNumber = new Map(repositories.map((r) => [r.id, r.path]));
+    const names = new Set(repositories.map((r) => r.path));
+    const name = db.prepare('UPDATE space_repositories SET path = ? WHERE id = ?');
+    db.transaction(() => {
+      const moved = known.filter((r) => (byNumber.get(r.host_id!) ?? r.path) !== r.path);
+      // Two of them can have swapped their names: they first leave them.
+      for (const r of moved) name.run(`#${r.host_id}`, r.id);
+      for (const r of known)
+        if (!byNumber.has(r.host_id!) && names.has(r.path))
+          db.prepare('DELETE FROM space_repositories WHERE id = ?').run(r.id);
+      for (const r of moved) name.run(byNumber.get(r.host_id!), r.id);
+    })();
+  }
+
+  /**
+   * Whether another link of the space reads a repository already: it is then left to it, so that nothing is
+   * shown twice and a single choice says who sees it. One linked on its own comes before the group it is in.
+   */
+  private isReadElsewhere({ id, space_id, base, path }: SpaceSourceRow, repository: string): boolean {
+    if (repository === path) return false;
+    const { db } = this.o;
+    const reads = db.prepare('SELECT 1 FROM space_repositories WHERE source_id = ? AND path = ?');
+    return (
+      db
+        .prepare('SELECT id, path FROM space_sources WHERE space_id = ? AND base = ? AND id <> ?')
+        .all(space_id, base, id) as Array<Pick<SpaceSourceRow, 'id' | 'path'>>
+    ).some(
+      (other) =>
+        other.path === repository ||
+        (reads.get(other.id, repository) && (other.id < id || !reads.get(id, repository))),
+    );
+  }
+
+  /** All the repositories of a source, or one of them by its name. */
+  private list(source: SpaceSourceRow, key: string, path?: string): Promise<Listing | GitHubListing> {
+    const { rules, github, maxRepositories } = this.o;
+    const { kind, base } = source;
+    if (kind !== 'github')
+      return listRepositories(
+        { kind, base, path: path ?? source.path },
+        key,
+        rules,
+        path === undefined ? maxRepositories : undefined,
+      );
+    const link = readLink(key);
+    if (!link) throw new SourceError('KEY_LOST', 'this link with GitHub cannot be understood');
+    if (!github) throw new SourceError('GITHUB_OFF', 'this server does not link GitHub');
+    return github.list(link, path, maxRepositories);
+  }
+
+  /** What git needs to read a repository. On GitHub, a token for this one alone. */
+  private async authorization(
+    { kind }: SpaceSourceRow,
+    key: string,
+    repository: HostRepository,
+  ): Promise<string> {
+    if (kind !== 'github') return gitAuthorization(kind, key);
+    if (!this.o.github) throw new SourceError('GITHUB_OFF', 'this server does not link GitHub');
+    return this.o.github.authorization(readLink(key)!, repository);
+  }
+
+  /** Whether a reading still has a reason to be. No two sealed keys are the same. */
+  private isCurrent(before: SpaceSourceRow): boolean {
+    const source = this.source(before.id);
+    return source?.sealed_key === before.sealed_key && this.isStillManaged(source);
+  }
+
+  /** On GitHub, a space reads by the rights of a person: they must still be one of its administrators. */
+  private isStillManaged(source: SpaceSourceRow): boolean {
+    return (
+      source.kind !== 'github' ||
+      this.o.db
+        .prepare("SELECT 1 FROM space_members WHERE space_id = ? AND user_id = ? AND role = 'admin'")
+        .get(source.space_id, source.linked_by) !== undefined
+    );
+  }
+
   /** Whether the key still sees one repository. A host that does not answer does not make it gone. */
-  private async isStillSeen(source: SpaceSourceRow, path: string, key: string): Promise<boolean> {
+  private async lookFor(source: SpaceSourceRow, path: string, key: string): Promise<Seen> {
     try {
-      const { repositories } = await listRepositories({ ...source, path }, key, this.o.rules);
-      return repositories.some((r) => r.path === path);
+      const listing: Listing & Partial<GitHubListing> = await this.list(source, key, path);
+      if (listing.repositories.some((r) => r.path === path)) return 'seen';
+      return listing.refused?.includes(path) ? 'refused' : 'gone';
     } catch (e) {
-      return problemOf(e) !== 'SOURCE_NOT_FOUND';
+      return GONE.has(problemOf(e)) ? 'gone' : 'seen';
     }
   }
 
@@ -153,7 +290,7 @@ export class SpaceReader {
     source: SpaceSourceRow,
     repository: HostRepository,
     before: SpaceRepositoryRow | undefined,
-    authorization: string,
+    key: string,
   ): Promise<void> {
     await mkdir(this.o.workDir, { recursive: true });
     const work = await mkdtemp(path.join(this.o.workDir, COPY));
@@ -161,6 +298,7 @@ export class SpaceReader {
       const dir = path.join(work, 'git');
       await mkdir(dir);
       const { rules, limits } = this.o;
+      const authorization = await this.authorization(source, key, repository);
       const git = await PrivateRepository.open(repository.cloneUrl, authorization, dir, rules, limits);
       const head = await git.head();
       const same = before && head === before.commit_sha && before.reader === READER && !before.problem;
@@ -189,16 +327,18 @@ export class SpaceReader {
     const now = new Date().toISOString();
     db.transaction(() => {
       const source = this.source(before.id);
-      // Unlinked, or given another key, while this repository was read. No two sealed keys are the same.
-      if (source?.sealed_key !== before.sealed_key) return;
+      // Unlinked, or given another key, while this repository was read.
+      if (!source || !this.isCurrent(before)) return;
       const { id } = db
         .prepare(
-          `INSERT INTO space_repositories (source_id, path, web_url, problem, read_at) VALUES (@source, @path, @url, @problem, @now)
-           ON CONFLICT (source_id, path) DO UPDATE SET web_url = @url, problem = @problem, read_at = @now RETURNING id`,
+          `INSERT INTO space_repositories (source_id, path, host_id, web_url, problem, read_at)
+           VALUES (@source, @path, @host, @url, @problem, @now)
+           ON CONFLICT (source_id, path) DO UPDATE SET host_id = @host, web_url = @url, problem = @problem, read_at = @now RETURNING id`,
         )
         .get({
           source: source.id,
           path: repository.path,
+          host: repository.id ?? null,
           url: repository.webUrl,
           problem: result.problem ?? null,
           now,

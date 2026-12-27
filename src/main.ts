@@ -2,7 +2,7 @@
 import { serve } from '@hono/node-server';
 import { getConnInfo } from '@hono/node-server/conninfo';
 import type { Context } from 'hono';
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { createApp } from './app.js';
 import { bootstrapAdmin } from './auth.js';
@@ -11,7 +11,14 @@ import { loadExtensions } from './extensions.js';
 import { GitHubStars } from './github.js';
 import { removeUnfinishedCopies } from './indexer.js';
 import { startRefreshLoop } from './refresh.js';
-import { type SpacesOptions, SecretBox, SpaceReader, startSpaceLoop } from './spaces/index.js';
+import {
+  GitHubApp,
+  type NetworkRules,
+  type SpacesOptions,
+  SecretBox,
+  SpaceReader,
+  startSpaceLoop,
+} from './spaces/index.js';
 import { perMinute } from './throttle.js';
 
 /**
@@ -27,7 +34,10 @@ import { perMinute } from './throttle.js';
  *   AGENTECA_SPACES (private spaces of companies: `off` by default, `admins` when only the administrators
  *   create them, `on` for everyone), AGENTECA_SPACE_KEY_FILE (secret that encrypts the reading keys;
  *   <data>/space.key by default, created at the first start and to be saved apart from the database),
- *   AGENTECA_SPACES_PRIVATE_NETWORK (1 to read a git of the local network, for a server inside a company).
+ *   AGENTECA_SPACES_PRIVATE_NETWORK (1 to read a git of the local network, for a server inside a company),
+ *   AGENTECA_GITHUB_APP_CLIENT_ID, AGENTECA_GITHUB_APP_CLIENT_SECRET, AGENTECA_GITHUB_APP_KEY_FILE (GitHub App
+ *   that reads the repositories linked to the spaces: all three, or none), AGENTECA_GITHUB_APP_WEB_URL and
+ *   AGENTECA_GITHUB_APP_API_URL (GitHub Enterprise Server; github.com by default).
  */
 async function main(): Promise<void> {
   const dataDir = path.resolve(process.env.AGENTECA_DATA_DIR ?? './data');
@@ -142,15 +152,47 @@ async function privateSpaces(db: Db, dataDir: string): Promise<SpacesOptions | u
     throw new Error('AGENTECA_SPACES must be "off", "admins" or "on"');
   const secrets = SecretBox.fromFile(process.env.AGENTECA_SPACE_KEY_FILE || path.join(dataDir, 'space.key'));
   const rules = { allowPrivate: process.env.AGENTECA_SPACES_PRIVATE_NETWORK === '1' };
+  const github = githubApp(rules);
   const reader = new SpaceReader({
     db,
     secrets,
     rules,
+    ...(github ? { github } : {}),
     workDir: path.join(dataDir, 'spaces'),
     log: (line) => process.stdout.write(`${line}\n`),
   });
   await reader.clean();
-  return { creation: value === 'on' ? 'everyone' : 'admins', secrets, reader, rules };
+  return {
+    creation: value === 'on' ? 'everyone' : 'admins',
+    secrets,
+    reader,
+    rules,
+    ...(github ? { github } : {}),
+  };
+}
+
+/** The GitHub App of the spaces, when this server has one. */
+function githubApp(rules: NetworkRules): GitHubApp | undefined {
+  const {
+    AGENTECA_GITHUB_APP_CLIENT_ID: clientId,
+    AGENTECA_GITHUB_APP_CLIENT_SECRET: clientSecret,
+    AGENTECA_GITHUB_APP_KEY_FILE: keyFile,
+    AGENTECA_GITHUB_APP_WEB_URL: webUrl,
+    AGENTECA_GITHUB_APP_API_URL: apiUrl,
+  } = process.env;
+  if (!clientId && !clientSecret && !keyFile) return undefined;
+  if (!clientId || !clientSecret || !keyFile)
+    throw new Error(
+      'AGENTECA_GITHUB_APP_CLIENT_ID, AGENTECA_GITHUB_APP_CLIENT_SECRET and AGENTECA_GITHUB_APP_KEY_FILE go together',
+    );
+  return new GitHubApp({
+    clientId,
+    clientSecret,
+    privateKey: readFileSync(keyFile, 'utf8'),
+    rules,
+    ...(webUrl ? { webUrl } : {}),
+    ...(apiUrl ? { apiUrl } : {}),
+  });
 }
 
 main().catch((e: unknown) => {

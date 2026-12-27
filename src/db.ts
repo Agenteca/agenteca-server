@@ -302,6 +302,8 @@ export const MIGRATIONS: string[] = [
     sealed_key TEXT NOT NULL,
     key_can_write INTEGER,
     key_expires_at TEXT,
+    linked_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    github_login TEXT,
     new_audience TEXT NOT NULL CHECK (new_audience IN ('admins','teams','everyone')),
     problem TEXT,
     truncated INTEGER NOT NULL DEFAULT 0,
@@ -313,6 +315,7 @@ export const MIGRATIONS: string[] = [
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     source_id INTEGER NOT NULL REFERENCES space_sources(id) ON DELETE CASCADE,
     path TEXT NOT NULL,
+    host_id INTEGER,
     web_url TEXT NOT NULL,
     commit_sha TEXT,
     reader INTEGER,
@@ -591,14 +594,18 @@ export interface SpaceInvitationRow {
 export interface SpaceSourceRow {
   id: number;
   space_id: number;
-  kind: 'gitlab' | 'bitbucket' | 'bitbucket-server';
+  kind: 'github' | 'gitlab' | 'bitbucket' | 'bitbucket-server';
   base: string;
   path: string;
-  /** Reading key, encrypted (see `SecretBox`). */
+  /** Reading key, or what stands for it on GitHub (`GitHubLink`), encrypted (see `SecretBox`). */
   sealed_key: string;
   /** Null when the host does not say. */
   key_can_write: number | null;
   key_expires_at: string | null;
+  /** Who linked it. GitHub is read only for as long as this person manages the space. */
+  linked_by: number | null;
+  /** Their GitHub login, for GitHub only. */
+  github_login: string | null;
   /** Who sees at once the extensions found from now on (`teams`: those of `space_source_teams`). */
   new_audience: SpaceAudience;
   /** Why the last reading failed (`SourceProblem`). */
@@ -612,6 +619,8 @@ export interface SpaceRepositoryRow {
   id: number;
   source_id: number;
   path: string;
+  /** Its number on GitHub, which stays when its name changes. */
+  host_id: number | null;
   web_url: string;
   /** Commit read last. */
   commit_sha: string | null;
