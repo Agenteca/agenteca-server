@@ -209,25 +209,26 @@ export class SpaceReader {
         'UPDATE space_repositories SET commit_sha = ?, reader = ?, unread = ?, truncated = ? WHERE id = ?',
       ).run(result.commit ?? null, READER, JSON.stringify(found.unread), found.truncated ? 1 : 0, id);
       const kept = new Set(found.extensions.map((e) => e.folder));
-      for (const old of db
+      const known = db
         .prepare('SELECT id, folder FROM space_extensions WHERE repository_id = ?')
-        .all(id) as Array<{
-        id: number;
-        folder: string;
-      }>)
+        .all(id) as Array<{ id: number; folder: string }>;
+      for (const old of known)
         if (!kept.has(old.folder)) db.prepare('DELETE FROM space_extensions WHERE id = ?').run(old.id);
+      const seen = new Set(known.map((old) => old.folder));
       const write = db.prepare(
         `INSERT INTO space_extensions (repository_id, folder, name, description, license, version, tools, native_plugin,
-           summary, files, findings, scan_blocked, fingerprint, shown, found_at, changed_at)
+           summary, files, findings, scan_blocked, fingerprint, audience, found_at, changed_at)
          VALUES (@repository, @folder, @name, @description, @license, @version, @tools, @plugin,
-           @summary, @files, @findings, @blocked, @fingerprint, @shown, @now, @now)
+           @summary, @files, @findings, @blocked, @fingerprint, @audience, @now, @now)
          ON CONFLICT (repository_id, folder) DO UPDATE SET name = @name, description = @description, license = @license,
            version = @version, tools = @tools, native_plugin = @plugin, summary = @summary, files = @files,
            findings = @findings, scan_blocked = @blocked, fingerprint = @fingerprint,
-           changed_at = CASE WHEN fingerprint = @fingerprint THEN changed_at ELSE @now END`,
+           audience = CASE WHEN @blocked = 1 THEN 'admins' ELSE audience END,
+           changed_at = CASE WHEN fingerprint = @fingerprint THEN changed_at ELSE @now END
+         RETURNING id`,
       );
-      for (const e of found.extensions)
-        write.run({
+      for (const e of found.extensions) {
+        const written = write.get({
           repository: id,
           folder: e.folder,
           name: e.name,
@@ -241,9 +242,16 @@ export class SpaceReader {
           findings: JSON.stringify(e.findings),
           blocked: e.blocked ? 1 : 0,
           fingerprint: e.fingerprint,
-          shown: source.show_new,
+          audience: e.blocked ? 'admins' : source.new_audience,
           now,
-        });
+        }) as { id: number };
+        // Blocked, it is taken back from those who saw it: once corrected, someone decides again.
+        if (e.blocked) db.prepare('DELETE FROM space_extension_teams WHERE extension_id = ?').run(written.id);
+        else if (!seen.has(e.folder) && source.new_audience === 'teams')
+          db.prepare(
+            'INSERT INTO space_extension_teams (extension_id, team_id) SELECT ?, team_id FROM space_source_teams WHERE source_id = ?',
+          ).run(written.id, source.id);
+      }
     })();
   }
 }

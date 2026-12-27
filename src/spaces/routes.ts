@@ -4,6 +4,7 @@ import type { Context } from 'hono';
 import { hashToken } from '../auth.js';
 import type {
   Db,
+  SpaceAudience,
   SpaceExtensionRow,
   SpaceInvitationRow,
   SpaceRepositoryRow,
@@ -64,17 +65,33 @@ const MAX_SPACES_PER_ACCOUNT = 3;
 const MAX_SOURCES = 20;
 const MAX_MEMBERS = 500;
 const MAX_INVITATIONS = 100;
+const MAX_TEAMS = 100;
 const INVITATION_DAYS = 7;
 
 const RoleSchema = z.enum(['admin', 'member']).openapi('SpaceRole', {
   description:
     '`admin`: links the repositories, chooses what is shown, invites people. `member`: sees what is shown.',
 });
+const TeamRefSchema = z.object({ id: z.number().int(), name: z.string() }).openapi('SpaceTeamRef');
+const AUDIENCES = ['admins', 'teams', 'everyone'] as const satisfies readonly SpaceAudience[];
+const AudienceSchema = z
+  .object({ who: z.enum(AUDIENCES), teams: z.array(TeamRefSchema) })
+  .openapi('SpaceAudience', {
+    description:
+      'Who sees it: `admins`, only the administrators of the space, who see everything; `teams`, the people of those teams too; `everyone`, everyone in the space.',
+  });
+const AudienceChoice = z
+  .object({ who: z.enum(AUDIENCES), teams: z.array(z.number().int().positive()).max(MAX_TEAMS).default([]) })
+  .refine((a) => (a.who === 'teams') === a.teams.length > 0, {
+    message: 'name at least one team with `who: teams`, and none otherwise',
+  })
+  .openapi('SpaceAudienceChoice');
 const SpaceSchema = z
   .object({
     slug: z.string(),
     name: z.string(),
     role: RoleSchema.openapi({ description: 'Your role in it.' }),
+    teams: z.array(TeamRefSchema).openapi({ description: 'Your teams in it.' }),
     extensionCount: z.number().int().openapi({ description: 'Extensions you can see.' }),
     memberCount: z.number().int(),
     createdAt: z.string(),
@@ -92,9 +109,9 @@ const SourceSchema = z
     path: z.string(),
     keyCanWrite: z.boolean().nullable().openapi({ description: 'Null when the host does not say.' }),
     keyExpiresAt: z.string().nullable(),
-    showNew: z
-      .boolean()
-      .openapi({ description: 'The extensions found from now on are shown to the whole space at once.' }),
+    newAudience: AudienceSchema.openapi({
+      description: 'Who sees at once the extensions found from now on.',
+    }),
     reading: z.boolean(),
     problem: ProblemSchema,
     truncated: z.boolean().openapi({ description: 'There are more repositories than what is read.' }),
@@ -123,8 +140,9 @@ const ExtensionSchema = z
     nativePlugin: z.boolean(),
     contents: ContentCountsSchema,
     scan: z.enum(['clean', 'warnings', 'blocked']),
-    shown: z.boolean().openapi({
-      description: 'Shown to the members. One that the security scan blocks is never shown to them.',
+    audience: AudienceSchema.nullable().openapi({
+      description:
+        'Told to the administrators of the space only. One that the security scan blocks is always for `admins`.',
     }),
     repository: z.object({ path: z.string(), url: z.string() }),
     folder: z.string(),
@@ -146,12 +164,28 @@ const MemberSchema = OwnerSchema.extend({
   userId: z.number().int(),
   role: RoleSchema,
   joinedAt: z.string(),
+  teams: z
+    .array(TeamRefSchema)
+    .nullable()
+    .openapi({ description: 'Told to the administrators of the space only.' }),
 }).openapi('SpaceMember');
+const TeamSchema = TeamRefSchema.extend({
+  memberCount: z.number().int(),
+  extensionCount: z
+    .number()
+    .int()
+    .openapi({ description: 'Shown to this team in particular, besides what everyone sees.' }),
+}).openapi('SpaceTeam');
 const InvitationSchema = z
   .object({
     id: z.number().int(),
     role: RoleSchema,
     note: z.string().nullable(),
+    login: z
+      .string()
+      .nullable()
+      .openapi({ description: 'The only GitHub account that can use it; null when whoever has it can.' }),
+    teams: z.array(TeamRefSchema).openapi({ description: 'Teams the person joins with it.' }),
     invitedBy: z.string().nullable(),
     createdAt: z.string(),
     expiresAt: z.string(),
@@ -174,6 +208,11 @@ const id = (name: string) =>
     .int()
     .positive()
     .openapi({ param: { name, in: 'path' } });
+/** As GitHub writes them; the accounts that a company manages have an underscore. */
+const Login = z
+  .string()
+  .trim()
+  .regex(/^[a-z\d][a-z\d_-]{0,99}$/i, 'not a GitHub login');
 const Invitation = z.object({ token: z.string().min(20).max(200) });
 const body = <T extends z.ZodTypeAny>(schema: T) => ({
   body: { required: true, content: { 'application/json': { schema } } },
@@ -233,17 +272,60 @@ export function mountSpaces(app: OpenAPIHono<Env>, { db, spaces, currentUser, au
   };
   const count = (sql: string, ...args: unknown[]): number =>
     (db.prepare(sql).get(...args) as { n: number }).n;
-  const VISIBLE = 'e.shown = 1 AND e.scan_blocked = 0';
+  /**
+   * What someone who is not an administrator of the space sees. The only place that says it: the lists,
+   * the pages and the counts all go through it. Its parameter is the person.
+   */
+  const SEEN_BY = `e.scan_blocked = 0 AND (e.audience = 'everyone' OR (e.audience = 'teams' AND EXISTS (
+     SELECT 1 FROM space_extension_teams x JOIN space_team_members m ON m.team_id = x.team_id
+     WHERE x.extension_id = e.id AND m.space_id = s.space_id AND m.user_id = ?)))`;
   const FROM_SPACE = `FROM space_extensions e JOIN space_repositories r ON r.id = e.repository_id
      JOIN space_sources s ON s.id = r.source_id WHERE s.space_id = ?`;
 
-  const spaceDto = (space: SpaceRow, role: SpaceRole): z.infer<typeof SpaceSchema> => ({
+  /** Condition and parameters that keep, in a query on a space, what this person sees. */
+  const seenBy = (role: SpaceRole, userId: number): { sql: string; args: number[] } =>
+    role === 'admin' ? { sql: '', args: [] } : { sql: ` AND ${SEEN_BY}`, args: [userId] };
+
+  type TeamRef = z.infer<typeof TeamRefSchema>;
+  const TEAMS_OF = {
+    person: 'space_team_members x ON x.team_id = t.id AND x.user_id = ?',
+    source: 'space_source_teams x ON x.team_id = t.id AND x.source_id = ?',
+    invitation: 'space_invitation_teams x ON x.team_id = t.id AND x.invitation_id = ?',
+  };
+  const teamsOf = (what: keyof typeof TEAMS_OF, id: number, spaceId: number): TeamRef[] =>
+    db
+      .prepare(
+        `SELECT t.id, t.name FROM space_teams t JOIN ${TEAMS_OF[what]} WHERE t.space_id = ? ORDER BY t.name, t.id`,
+      )
+      .all(id, spaceId) as TeamRef[];
+  /** The teams asked for, all of this space. */
+  const knownTeams = (space: SpaceRow, ids: number[]): number[] =>
+    [...new Set(ids)].map((one) => teamOf(space, one).id);
+  const teamOf = (space: SpaceRow, teamId: number): TeamRef => {
+    const row = db
+      .prepare('SELECT id, name FROM space_teams WHERE id = ? AND space_id = ?')
+      .get(teamId, space.id) as TeamRef | undefined;
+    if (!row) throw new HttpError(404, 'TEAM_NOT_FOUND', `team ${teamId} not found`);
+    return row;
+  };
+  /** To be called in a transaction, with teams that `knownTeams` has checked. */
+  const setAudience = (of: 'extension' | 'source', id: number, who: SpaceAudience, teams: number[]): void => {
+    const column = of === 'source' ? 'new_audience' : 'audience';
+    db.prepare(`UPDATE space_${of}s SET ${column} = ? WHERE id = ?`).run(who, id);
+    db.prepare(`DELETE FROM space_${of}_teams WHERE ${of}_id = ?`).run(id);
+    const add = db.prepare(`INSERT INTO space_${of}_teams (${of}_id, team_id) VALUES (?, ?)`);
+    for (const team of teams) add.run(id, team);
+  };
+
+  const spaceDto = (space: SpaceRow, role: SpaceRole, userId: number): z.infer<typeof SpaceSchema> => ({
     slug: space.slug,
     name: space.name,
     role,
+    teams: teamsOf('person', userId, space.id),
     extensionCount: count(
-      `SELECT COUNT(*) AS n ${FROM_SPACE}${role === 'admin' ? '' : ` AND ${VISIBLE}`}`,
+      `SELECT COUNT(*) AS n ${FROM_SPACE}${seenBy(role, userId).sql}`,
       space.id,
+      ...seenBy(role, userId).args,
     ),
     memberCount: count('SELECT COUNT(*) AS n FROM space_members WHERE space_id = ?', space.id),
     createdAt: space.created_at,
@@ -255,7 +337,7 @@ export function mountSpaces(app: OpenAPIHono<Env>, { db, spaces, currentUser, au
     path: s.path,
     keyCanWrite: s.key_can_write === null ? null : s.key_can_write === 1,
     keyExpiresAt: s.key_expires_at,
-    showNew: s.show_new === 1,
+    newAudience: { who: s.new_audience, teams: teamsOf('source', s.id, s.space_id) },
     reading: spaces?.reader.isReading(s.id) ?? false,
     problem: s.problem,
     truncated: s.truncated === 1,
@@ -282,9 +364,15 @@ export function mountSpaces(app: OpenAPIHono<Env>, { db, spaces, currentUser, au
     repository_url: string;
     commit_sha: string | null;
     kind: HostKind;
+    /** JSON array of the teams that see it. */
+    teams: string;
   };
-  const LISTED = `SELECT e.*, r.path AS repository_path, r.web_url AS repository_url, r.commit_sha, s.kind ${FROM_SPACE}`;
-  const extensionDto = (e: Listed): z.infer<typeof ExtensionSchema> => {
+  const LISTED = `SELECT e.*, r.path AS repository_path, r.web_url AS repository_url, r.commit_sha, s.kind,
+     (SELECT json_group_array(json_object('id', t.id, 'name', t.name)) FROM (
+        SELECT t.id, t.name FROM space_extension_teams x JOIN space_teams t ON t.id = x.team_id
+        WHERE x.extension_id = e.id ORDER BY t.name, t.id) t) AS teams ${FROM_SPACE}`;
+  /** `reader`: role of the person it is for. A member is not told who else sees an extension. */
+  const extensionDto = (e: Listed, reader: SpaceRole): z.infer<typeof ExtensionSchema> => {
     const contents = JSON.parse(e.summary) as z.infer<typeof ContentsSchema>;
     const findings = JSON.parse(e.findings) as Array<{ severity: string }>;
     return {
@@ -305,7 +393,7 @@ export function mountSpaces(app: OpenAPIHono<Env>, { db, spaces, currentUser, au
       },
       scan:
         e.scan_blocked === 1 ? 'blocked' : findings.some((f) => f.severity !== 'info') ? 'warnings' : 'clean',
-      shown: e.shown === 1,
+      audience: reader === 'admin' ? { who: e.audience, teams: JSON.parse(e.teams) as TeamRef[] } : null,
       repository: { path: e.repository_path, url: e.repository_url },
       folder: e.folder,
       url: folderUrl(e.kind, e.repository_url, e.commit_sha, e.folder),
@@ -319,6 +407,8 @@ export function mountSpaces(app: OpenAPIHono<Env>, { db, spaces, currentUser, au
       id: i.id,
       role: i.role,
       note: i.note,
+      login: i.login,
+      teams: teamsOf('invitation', i.id, i.space_id),
       invitedBy: by ? (by.display_name ?? by.github_login) : null,
       createdAt: i.created_at,
       expiresAt: i.expires_at,
@@ -374,7 +464,7 @@ export function mountSpaces(app: OpenAPIHono<Env>, { db, spaces, currentUser, au
         .all(user.id) as Array<SpaceRow & { role: SpaceRole }>;
       return c.json(
         {
-          items: rows.map((r) => spaceDto(r, r.role)),
+          items: rows.map((r) => spaceDto(r, r.role, user.id)),
           canCreate: creation === 'everyone' || user.role === 'admin',
         },
         200,
@@ -419,7 +509,7 @@ export function mountSpaces(app: OpenAPIHono<Env>, { db, spaces, currentUser, au
         return row;
       })();
       audit(c, 'space.create', 'success', space.slug);
-      return c.json(spaceDto(space, 'admin'), 201);
+      return c.json(spaceDto(space, 'admin', user.id), 201);
     },
   );
 
@@ -434,8 +524,8 @@ export function mountSpaces(app: OpenAPIHono<Env>, { db, spaces, currentUser, au
       responses: { 200: json(SpaceSchema, 'Space'), 401: errors[401], 404: errors[404] },
     }),
     (c) => {
-      const { space, role } = spaceOf(c, c.req.valid('param').slug);
-      return c.json(spaceDto(space, role), 200);
+      const { space, user, role } = spaceOf(c, c.req.valid('param').slug);
+      return c.json(spaceDto(space, role, user.id), 200);
     },
   );
 
@@ -451,11 +541,11 @@ export function mountSpaces(app: OpenAPIHono<Env>, { db, spaces, currentUser, au
       responses: { 200: json(SpaceSchema, 'Space'), 400: errors[400], ...refusals },
     }),
     (c) => {
-      const { space } = managed(c, c.req.valid('param').slug, 'space.rename');
+      const { space, user } = managed(c, c.req.valid('param').slug, 'space.rename');
       const { name } = c.req.valid('json');
       db.prepare('UPDATE spaces SET name = ? WHERE id = ?').run(name, space.id);
       audit(c, 'space.rename', 'success', space.slug);
-      return c.json(spaceDto({ ...space, name }, 'admin'), 200);
+      return c.json(spaceDto({ ...space, name }, 'admin', user.id), 200);
     },
   );
 
@@ -487,31 +577,50 @@ export function mountSpaces(app: OpenAPIHono<Env>, { db, spaces, currentUser, au
       path: '/api/v1/spaces/{slug}/extensions',
       tags: ['Spaces'],
       summary: 'Extensions of a private space',
-      description: 'A member sees those that are shown; an administrator, all of them.',
+      description:
+        'A member sees those shown to everyone or to one of their teams; an administrator, all of them. `as` gives an administrator what someone else sees, to check it.',
       security,
-      request: { params: z.object({ slug: Slug }) },
+      request: {
+        params: z.object({ slug: Slug }),
+        query: z.object({
+          as: z.coerce
+            .number()
+            .int()
+            .positive()
+            .optional()
+            .openapi({ description: 'A person of the space (its administrators only).' }),
+        }),
+      },
       responses: {
         200: json(z.object({ items: z.array(ExtensionSchema) }), 'Extensions'),
-        401: errors[401],
-        404: errors[404],
+        400: errors[400],
+        ...refusals,
       },
     }),
     (c) => {
-      const { space, role } = spaceOf(c, c.req.valid('param').slug);
+      const { slug } = c.req.valid('param');
+      const { space, user, role } = spaceOf(c, slug);
+      const { as } = c.req.valid('query');
+      if (as !== undefined) managed(c, slug, 'space.extensions.as');
+      const seen = as === undefined ? seenBy(role, user.id) : seenBy(memberOf(space, as), as);
       const rows = db
-        .prepare(`${LISTED}${role === 'admin' ? '' : ` AND ${VISIBLE}`} ORDER BY e.name COLLATE NOCASE, e.id`)
-        .all(space.id) as Listed[];
-      return c.json({ items: rows.map(extensionDto) }, 200);
+        .prepare(`${LISTED}${seen.sql} ORDER BY e.name COLLATE NOCASE, e.id`)
+        .all(space.id, ...seen.args) as Listed[];
+      return c.json({ items: rows.map((e) => extensionDto(e, role)) }, 200);
     },
   );
 
-  const extensionOf = (c: Context<Env>, slug: string, extensionId: number): Listed => {
-    const { space, role } = spaceOf(c, slug);
-    const row = db
-      .prepare(`${LISTED} AND e.id = ?${role === 'admin' ? '' : ` AND ${VISIBLE}`}`)
-      .get(space.id, extensionId) as Listed | undefined;
-    if (!row) throw new HttpError(404, 'NOT_FOUND', `extension ${extensionId} not found`);
-    return row;
+  const extensionOf = (
+    c: Context<Env>,
+    slug: string,
+    extensionId: number,
+  ): { e: Listed; role: SpaceRole } => {
+    const { space, user, role } = spaceOf(c, slug);
+    const seen = seenBy(role, user.id);
+    const e = db.prepare(`${LISTED} AND e.id = ?${seen.sql}`).get(space.id, extensionId, ...seen.args) as
+      Listed | undefined;
+    if (!e) throw new HttpError(404, 'NOT_FOUND', `extension ${extensionId} not found`);
+    return { e, role };
   };
 
   app.openapi(
@@ -527,13 +636,13 @@ export function mountSpaces(app: OpenAPIHono<Env>, { db, spaces, currentUser, au
     }),
     (c) => {
       const params = c.req.valid('param');
-      const e = extensionOf(c, params.slug, params.id);
+      const { e, role } = extensionOf(c, params.slug, params.id);
       const { skills, agents, commands, instructions, hooks, mcpServers, scripts } = JSON.parse(
         e.summary,
       ) as z.infer<typeof ContentsSchema> & { scripts: string[] };
       return c.json(
         {
-          ...extensionDto(e),
+          ...extensionDto(e, role),
           contents: { skills, agents, commands, instructions, hooks, mcpServers },
           scripts,
           files: JSON.parse(e.files) as Array<{ path: string; size: number }>,
@@ -550,18 +659,24 @@ export function mountSpaces(app: OpenAPIHono<Env>, { db, spaces, currentUser, au
       method: 'patch',
       path: '/api/v1/spaces/{slug}/extensions',
       tags: ['Spaces'],
-      summary: 'Shows extensions to the members of a private space, or hides them',
+      summary: 'Chooses who sees extensions of a private space',
       security,
       request: {
         params: z.object({ slug: Slug }),
-        ...body(z.object({ ids: z.array(z.number().int().positive()).min(1).max(5000), shown: z.boolean() })),
+        ...body(
+          z.object({
+            ids: z.array(z.number().int().positive()).min(1).max(5000),
+            audience: AudienceChoice,
+          }),
+        ),
       },
       responses: {
         200: json(
           z.object({
             changed: z.number().int(),
             blocked: z.number().int().openapi({
-              description: 'Those that the security check blocks: they stay hidden, even once corrected.',
+              description:
+                'Those that the security check blocks: they stay for the administrators, even once corrected.',
             }),
           }),
           'Extensions changed',
@@ -572,22 +687,28 @@ export function mountSpaces(app: OpenAPIHono<Env>, { db, spaces, currentUser, au
     }),
     (c) => {
       const { space } = managed(c, c.req.valid('param').slug, 'space.extensions.show');
-      const { ids, shown } = c.req.valid('json');
-      const found = db.prepare(`SELECT e.id, e.shown, e.scan_blocked ${FROM_SPACE} AND e.id = ?`);
-      const write = db.prepare('UPDATE space_extensions SET shown = ? WHERE id = ?');
-      const value = shown ? 1 : 0;
+      const { ids, audience } = c.req.valid('json');
+      const teams = knownTeams(space, audience.teams);
+      const find = db.prepare(`${LISTED} AND e.id = ?`);
+      const wanted = JSON.stringify([audience.who, [...teams].sort((x, y) => x - y)]);
+      const now = (e: Listed): string =>
+        JSON.stringify([
+          e.audience,
+          (JSON.parse(e.teams) as TeamRef[]).map((t) => t.id).sort((x, y) => x - y),
+        ]);
       const { changed, blocked } = db.transaction(() => {
-        const rows = [...new Set(ids)]
-          .map((one) => found.get(space.id, one) as Pick<SpaceExtensionRow, 'id' | 'shown' | 'scan_blocked'>)
-          .filter(Boolean);
-        // Showing one that is blocked would only take effect later, once its files have changed.
-        const free = shown ? rows.filter((e) => e.scan_blocked === 0) : rows;
-        const changed = free.filter((e) => e.shown !== value).map((e) => e.id);
-        for (const one of changed) write.run(value, one);
+        const rows = [...new Set(ids)].map((one) => find.get(space.id, one) as Listed).filter(Boolean);
+        const free = audience.who === 'admins' ? rows : rows.filter((e) => e.scan_blocked === 0);
+        const changed = free.filter((e) => now(e) !== wanted).map((e) => e.id);
+        for (const one of changed) setAudience('extension', one, audience.who, teams);
         return { changed, blocked: rows.length - free.length };
       })();
       if (changed.length > 0)
-        audit(c, 'space.extensions.show', 'success', space.slug, { shown, ids: changed });
+        audit(c, 'space.extensions.audience', 'success', space.slug, {
+          who: audience.who,
+          teams,
+          ids: changed,
+        });
       return c.json({ changed: changed.length, blocked }, 200);
     },
   );
@@ -648,7 +769,7 @@ export function mountSpaces(app: OpenAPIHono<Env>, { db, spaces, currentUser, au
             kind: z.enum(HOST_KINDS),
             address: z.string().trim().min(1).max(1000),
             key: Key,
-            showNew: z.boolean().default(false),
+            newAudience: AudienceChoice.default({ who: 'admins', teams: [] }),
           }),
         ),
       },
@@ -664,7 +785,8 @@ export function mountSpaces(app: OpenAPIHono<Env>, { db, spaces, currentUser, au
     async (c) => {
       const { space, user } = managed(c, c.req.valid('param').slug, 'space.source.add');
       const { secrets, reader, rules } = enabled();
-      const { kind, address, key, showNew } = c.req.valid('json');
+      const { kind, address, key, newAudience } = c.req.valid('json');
+      knownTeams(space, newAudience.teams);
       let source;
       try {
         source = parseAddress(kind, address, rules);
@@ -687,22 +809,32 @@ export function mountSpaces(app: OpenAPIHono<Env>, { db, spaces, currentUser, au
       // The space, and the rights of this person in it, can have changed while the host was answering.
       managed(c, space.slug, 'space.source.add');
       assertRoom();
-      const row = db
-        .prepare(
-          `INSERT INTO space_sources (space_id, kind, base, path, sealed_key, show_new, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING *`,
-        )
-        .get(
-          space.id,
-          source.kind,
-          source.base,
-          source.path,
-          secrets.seal(key, keyPurpose({ space_id: space.id, kind, base: source.base })),
-          showNew ? 1 : 0,
-          new Date().toISOString(),
-        ) as SpaceSourceRow;
-      saveKeyInfo(db, row.id, info);
-      audit(c, 'space.source.add', 'success', space.slug, { source: sourceUrl(source), showNew });
+      // A team can have been deleted in the meantime too.
+      const teams = knownTeams(space, newAudience.teams);
+      const row = db.transaction(() => {
+        const row = db
+          .prepare(
+            `INSERT INTO space_sources (space_id, kind, base, path, sealed_key, new_audience, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING *`,
+          )
+          .get(
+            space.id,
+            source.kind,
+            source.base,
+            source.path,
+            secrets.seal(key, keyPurpose({ space_id: space.id, kind, base: source.base })),
+            newAudience.who,
+            new Date().toISOString(),
+          ) as SpaceSourceRow;
+        setAudience('source', row.id, newAudience.who, teams);
+        saveKeyInfo(db, row.id, info);
+        return row;
+      })();
+      audit(c, 'space.source.add', 'success', space.slug, {
+        source: sourceUrl(source),
+        who: newAudience.who,
+        teams,
+      });
       void reader.read(row.id);
       return c.json(sourceDto(sourceOf(space, row.id)), 201);
     },
@@ -717,7 +849,7 @@ export function mountSpaces(app: OpenAPIHono<Env>, { db, spaces, currentUser, au
       security,
       request: {
         params: z.object({ slug: Slug, id: id('id') }),
-        ...body(z.object({ key: Key.optional(), showNew: z.boolean().optional() })),
+        ...body(z.object({ key: Key.optional(), newAudience: AudienceChoice.optional() })),
       },
       responses: {
         200: json(SourceSchema, 'Repositories'),
@@ -732,7 +864,8 @@ export function mountSpaces(app: OpenAPIHono<Env>, { db, spaces, currentUser, au
       const { space, user } = managed(c, params.slug, 'space.source.update');
       const { secrets, reader } = enabled();
       const source = sourceOf(space, params.id);
-      const { key, showNew } = c.req.valid('json');
+      const { key, newAudience } = c.req.valid('json');
+      if (newAudience) knownTeams(space, newAudience.teams);
       if (key !== undefined) {
         takeCheck(user);
         const info = await checkKey(source, key);
@@ -746,9 +879,11 @@ export function mountSpaces(app: OpenAPIHono<Env>, { db, spaces, currentUser, au
         audit(c, 'space.source.key', 'success', space.slug, { source: sourceUrl(source) });
         void reader.readAgain(source.id);
       }
-      if (showNew !== undefined) {
-        db.prepare('UPDATE space_sources SET show_new = ? WHERE id = ?').run(showNew ? 1 : 0, source.id);
-        audit(c, 'space.source.sharing', 'success', space.slug, { source: sourceUrl(source), showNew });
+      if (newAudience) {
+        const { who } = newAudience;
+        const teams = knownTeams(space, newAudience.teams);
+        db.transaction(() => setAudience('source', source.id, who, teams))();
+        audit(c, 'space.source.audience', 'success', space.slug, { source: sourceUrl(source), who, teams });
       }
       return c.json(sourceDto(sourceOf(space, source.id)), 200);
     },
@@ -817,7 +952,7 @@ export function mountSpaces(app: OpenAPIHono<Env>, { db, spaces, currentUser, au
       },
     }),
     (c) => {
-      const { space } = spaceOf(c, c.req.valid('param').slug);
+      const { space, role } = spaceOf(c, c.req.valid('param').slug);
       const rows = db
         .prepare(
           `SELECT u.*, m.role AS space_role, m.joined_at FROM space_members m JOIN users u ON u.id = m.user_id
@@ -833,6 +968,7 @@ export function mountSpaces(app: OpenAPIHono<Env>, { db, spaces, currentUser, au
             avatarUrl: u.avatar_url,
             role: u.space_role,
             joinedAt: u.joined_at,
+            teams: role === 'admin' ? teamsOf('person', u.id, space.id) : null,
           })),
         },
         200,
@@ -913,6 +1049,148 @@ export function mountSpaces(app: OpenAPIHono<Env>, { db, spaces, currentUser, au
     },
   );
 
+  // --- Teams ---------------------------------------------------------------------
+
+  const teamDto = (team: TeamRef): z.infer<typeof TeamSchema> => ({
+    ...team,
+    memberCount: count('SELECT COUNT(*) AS n FROM space_team_members WHERE team_id = ?', team.id),
+    extensionCount: count('SELECT COUNT(*) AS n FROM space_extension_teams WHERE team_id = ?', team.id),
+  });
+  const TeamName = z.string().trim().min(1).max(60);
+  const assertFreeName = (space: SpaceRow, name: string, except = 0): void => {
+    if (
+      db
+        .prepare('SELECT 1 FROM space_teams WHERE space_id = ? AND name = ? AND id != ?')
+        .get(space.id, name, except)
+    )
+      throw new HttpError(409, 'TEAM_EXISTS', `the space already has a team "${name}"`);
+  };
+
+  app.openapi(
+    createRoute({
+      method: 'get',
+      path: '/api/v1/spaces/{slug}/teams',
+      tags: ['Spaces'],
+      summary: 'Teams of a private space (its administrators)',
+      description: 'A member finds their own teams in the space itself.',
+      security,
+      request: { params: z.object({ slug: Slug }) },
+      responses: { 200: json(z.object({ items: z.array(TeamSchema) }), 'Teams'), ...refusals },
+    }),
+    (c) => {
+      const { space } = managed(c, c.req.valid('param').slug, 'space.teams.list');
+      const rows = db
+        .prepare('SELECT id, name FROM space_teams WHERE space_id = ? ORDER BY name, id')
+        .all(space.id) as TeamRef[];
+      return c.json({ items: rows.map(teamDto) }, 200);
+    },
+  );
+
+  app.openapi(
+    createRoute({
+      method: 'post',
+      path: '/api/v1/spaces/{slug}/teams',
+      tags: ['Spaces'],
+      summary: 'Creates a team in a private space',
+      security,
+      request: { params: z.object({ slug: Slug }), ...body(z.object({ name: TeamName })) },
+      responses: { 201: json(TeamSchema, 'Team created'), 400: errors[400], ...refusals, 409: errors[409] },
+    }),
+    (c) => {
+      const { space } = managed(c, c.req.valid('param').slug, 'space.team.create');
+      const { name } = c.req.valid('json');
+      assertFreeName(space, name);
+      if (count('SELECT COUNT(*) AS n FROM space_teams WHERE space_id = ?', space.id) >= MAX_TEAMS)
+        throw new HttpError(409, 'TOO_MANY_TEAMS', `a space has ${MAX_TEAMS} teams at most`);
+      const team = db
+        .prepare('INSERT INTO space_teams (space_id, name, created_at) VALUES (?, ?, ?) RETURNING id, name')
+        .get(space.id, name, new Date().toISOString()) as TeamRef;
+      audit(c, 'space.team.create', 'success', space.slug, { team: team.id, name });
+      return c.json(teamDto(team), 201);
+    },
+  );
+
+  app.openapi(
+    createRoute({
+      method: 'patch',
+      path: '/api/v1/spaces/{slug}/teams/{id}',
+      tags: ['Spaces'],
+      summary: 'Renames a team, or changes who is in it',
+      description:
+        '`add` and `remove` name people of the space. What the team sees is chosen on the extensions.',
+      security,
+      request: {
+        params: z.object({ slug: Slug, id: id('id') }),
+        ...body(
+          z.object({
+            name: TeamName.optional(),
+            add: z.array(z.number().int().positive()).max(MAX_MEMBERS).default([]),
+            remove: z.array(z.number().int().positive()).max(MAX_MEMBERS).default([]),
+          }),
+        ),
+      },
+      responses: { 200: json(TeamSchema, 'Team'), 400: errors[400], ...refusals, 409: errors[409] },
+    }),
+    (c) => {
+      const params = c.req.valid('param');
+      const { space } = managed(c, params.slug, 'space.team.update');
+      const team = teamOf(space, params.id);
+      const { name, add, remove } = c.req.valid('json');
+      if (name !== undefined) assertFreeName(space, name, team.id);
+      for (const userId of add) memberOf(space, userId);
+      const changed = db.transaction(() => {
+        if (name !== undefined) db.prepare('UPDATE space_teams SET name = ? WHERE id = ?').run(name, team.id);
+        const take = db.prepare('DELETE FROM space_team_members WHERE team_id = ? AND user_id = ?');
+        const put = db.prepare(
+          'INSERT OR IGNORE INTO space_team_members (team_id, space_id, user_id) VALUES (?, ?, ?)',
+        );
+        return {
+          removed: remove.filter((userId) => take.run(team.id, userId).changes > 0),
+          added: add.filter((userId) => put.run(team.id, space.id, userId).changes > 0),
+        };
+      })();
+      if (name !== undefined && name !== team.name)
+        audit(c, 'space.team.rename', 'success', space.slug, { team: team.id, name });
+      if (changed.added.length + changed.removed.length > 0)
+        audit(c, 'space.team.members', 'success', space.slug, { team: team.id, ...changed });
+      return c.json(teamDto(teamOf(space, team.id)), 200);
+    },
+  );
+
+  app.openapi(
+    createRoute({
+      method: 'delete',
+      path: '/api/v1/spaces/{slug}/teams/{id}',
+      tags: ['Spaces'],
+      summary: 'Deletes a team of a private space',
+      description:
+        'Its people stay in the space. What only this team saw is then seen by the administrators only.',
+      security,
+      request: { params: z.object({ slug: Slug, id: id('id') }) },
+      responses: { 200: Done, ...refusals },
+    }),
+    (c) => {
+      const params = c.req.valid('param');
+      const { space } = managed(c, params.slug, 'space.team.delete');
+      const team = teamOf(space, params.id);
+      db.transaction(() => {
+        db.prepare('DELETE FROM space_teams WHERE id = ?').run(team.id);
+        db.prepare(
+          `UPDATE space_extensions SET audience = 'admins' WHERE audience = 'teams'
+             AND NOT EXISTS (SELECT 1 FROM space_extension_teams x WHERE x.extension_id = space_extensions.id)
+             AND repository_id IN (SELECT r.id FROM space_repositories r JOIN space_sources s ON s.id = r.source_id
+                                   WHERE s.space_id = ?)`,
+        ).run(space.id);
+        db.prepare(
+          `UPDATE space_sources SET new_audience = 'admins' WHERE new_audience = 'teams' AND space_id = ?
+             AND NOT EXISTS (SELECT 1 FROM space_source_teams x WHERE x.source_id = space_sources.id)`,
+        ).run(space.id);
+      })();
+      audit(c, 'space.team.delete', 'success', space.slug, { team: team.id, name: team.name });
+      return c.json({ ok: true as const }, 200);
+    },
+  );
+
   // --- Invitations ---------------------------------------------------------------
 
   const now = (): string => new Date().toISOString();
@@ -952,7 +1230,7 @@ export function mountSpaces(app: OpenAPIHono<Env>, { db, spaces, currentUser, au
       path: '/api/v1/spaces/{slug}/invitations',
       tags: ['Spaces'],
       summary: 'Makes an invitation to a private space',
-      description: `For one person, during ${INVITATION_DAYS} days. The token is returned only once: only its hash is kept.`,
+      description: `For one person, during ${INVITATION_DAYS} days. The token is returned only once: only its hash is kept. With \`login\`, only that GitHub account can use it; an invitation that makes an administrator must have one.`,
       security,
       request: {
         params: z.object({ slug: Slug }),
@@ -960,6 +1238,8 @@ export function mountSpaces(app: OpenAPIHono<Env>, { db, spaces, currentUser, au
           z.object({
             role: RoleSchema.default('member'),
             note: z.string().trim().max(80).optional().openapi({ description: 'Who it is for.' }),
+            login: Login.optional(),
+            teams: z.array(z.number().int().positive()).max(MAX_TEAMS).default([]),
           }),
         ),
       },
@@ -972,28 +1252,41 @@ export function mountSpaces(app: OpenAPIHono<Env>, { db, spaces, currentUser, au
     }),
     (c) => {
       const { space, user } = managed(c, c.req.valid('param').slug, 'space.invite');
-      const { role, note } = c.req.valid('json');
+      const { role, note, login, ...asked } = c.req.valid('json');
+      if (role === 'admin' && !login)
+        throw new HttpError(
+          400,
+          'LOGIN_REQUIRED',
+          'an invitation that makes an administrator names the GitHub account it is for',
+        );
+      const teams = knownTeams(space, asked.teams);
       db.prepare('DELETE FROM space_invitations WHERE expires_at <= ?').run(now());
       if (
         count('SELECT COUNT(*) AS n FROM space_invitations WHERE space_id = ?', space.id) >= MAX_INVITATIONS
       )
         throw new HttpError(409, 'TOO_MANY_INVITATIONS', 'too many invitations are waiting: withdraw some');
       const token = randomBytes(32).toString('base64url');
-      const row = db
-        .prepare(
-          `INSERT INTO space_invitations (space_id, token_hash, role, note, created_by, created_at, expires_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING *`,
-        )
-        .get(
-          space.id,
-          hashToken(token),
-          role,
-          note || null,
-          user.id,
-          now(),
-          new Date(Date.now() + INVITATION_DAYS * 24 * 60 * 60 * 1000).toISOString(),
-        ) as SpaceInvitationRow;
-      audit(c, 'space.invite', 'success', space.slug, { role });
+      const row = db.transaction(() => {
+        const row = db
+          .prepare(
+            `INSERT INTO space_invitations (space_id, token_hash, role, note, login, created_by, created_at, expires_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING *`,
+          )
+          .get(
+            space.id,
+            hashToken(token),
+            role,
+            note || null,
+            login ?? null,
+            user.id,
+            now(),
+            new Date(Date.now() + INVITATION_DAYS * 24 * 60 * 60 * 1000).toISOString(),
+          ) as SpaceInvitationRow;
+        const add = db.prepare('INSERT INTO space_invitation_teams (invitation_id, team_id) VALUES (?, ?)');
+        for (const team of teams) add.run(row.id, team);
+        return row;
+      })();
+      audit(c, 'space.invite', 'success', space.slug, { role, teams, ...(login ? { login } : {}) });
       return c.json({ ...invitationDto(row), token }, 201);
     },
   );
@@ -1034,6 +1327,7 @@ export function mountSpaces(app: OpenAPIHono<Env>, { db, spaces, currentUser, au
             space: z.string(),
             invitedBy: z.string().nullable(),
             role: RoleSchema,
+            reserved: z.boolean().openapi({ description: 'Only one GitHub account can use it.' }),
             expiresAt: z.string(),
           }),
           'Invitation',
@@ -1046,8 +1340,10 @@ export function mountSpaces(app: OpenAPIHono<Env>, { db, spaces, currentUser, au
       enabled();
       const invitation = openInvitation(c.req.valid('json').token);
       if (!invitation) throw gone();
-      const { invitedBy, role, expiresAt } = invitationDto(invitation);
-      return c.json({ space: invitation.space.name, invitedBy, role, expiresAt }, 200);
+      const { invitedBy, role, login, expiresAt } = invitationDto(invitation);
+      // Not whose it is: the link can have reached someone else.
+      const reserved = login !== null;
+      return c.json({ space: invitation.space.name, invitedBy, role, reserved, expiresAt }, 200);
     },
   );
 
@@ -1072,6 +1368,10 @@ export function mountSpaces(app: OpenAPIHono<Env>, { db, spaces, currentUser, au
         const before = roleIn(invitation.space_id, user.id);
         // Opened by the person who made it, or by a member: it stays for the one it is for.
         if (before) return { space: invitation.space, role: before, joined: false };
+        if (invitation.login !== null && invitation.login.toLowerCase() !== user.login?.toLowerCase()) {
+          audit(c, 'space.join', 'denied', invitation.space.slug);
+          throw new HttpError(403, 'INVITATION_FOR_ANOTHER', 'this invitation is for another GitHub account');
+        }
         if (
           count('SELECT COUNT(*) AS n FROM space_members WHERE space_id = ?', invitation.space_id) >=
           MAX_MEMBERS
@@ -1083,11 +1383,15 @@ export function mountSpaces(app: OpenAPIHono<Env>, { db, spaces, currentUser, au
           invitation.role,
           now(),
         );
+        db.prepare(
+          `INSERT INTO space_team_members (team_id, space_id, user_id)
+           SELECT team_id, ?, ? FROM space_invitation_teams WHERE invitation_id = ?`,
+        ).run(invitation.space_id, user.id, invitation.id);
         db.prepare('DELETE FROM space_invitations WHERE id = ?').run(invitation.id);
         return { space: invitation.space, role: invitation.role, joined: true };
       })();
       if (joined) audit(c, 'space.join', 'success', space.slug, { role });
-      return c.json(spaceDto(space, role), 200);
+      return c.json(spaceDto(space, role, user.id), 200);
     },
   );
 }

@@ -96,11 +96,37 @@ const extensions = async (slug: string, token = alice): Promise<any[]> => {
   expect(r.status).toBe(200);
   return r.body.items as any[];
 };
-const invite = async (slug: string, role = 'member', token = alice): Promise<string> => {
-  const r = await h.call('POST', `/api/v1/spaces/${slug}/invitations`, { token, body: { role } });
+/** An invitation that makes an administrator is always for someone: `login`. */
+const invite = async (
+  slug: string,
+  role = 'member',
+  token = alice,
+  more: { login?: string; teams?: number[] } = {},
+): Promise<string> => {
+  const r = await h.call('POST', `/api/v1/spaces/${slug}/invitations`, {
+    token,
+    body: { role, ...(role === 'admin' ? { login: 'bob' } : {}), ...more },
+  });
   expect(r.status).toBe(201);
   return r.body.token as string;
 };
+const EVERYONE = { who: 'everyone', teams: [] };
+const ADMINS = { who: 'admins', teams: [] };
+const show = (slug: string, ids: number[], audience: unknown = EVERYONE, token = alice) =>
+  h.call('PATCH', `/api/v1/spaces/${slug}/extensions`, { token, body: { ids, audience } });
+const team = async (slug: string, name: string, people: number[] = []): Promise<number> => {
+  const r = await h.call('POST', `/api/v1/spaces/${slug}/teams`, { token: alice, body: { name } });
+  expect(r.status).toBe(201);
+  const id = r.body.id as number;
+  if (people.length > 0)
+    expect(
+      (await h.call('PATCH', `/api/v1/spaces/${slug}/teams/${id}`, { token: alice, body: { add: people } }))
+        .status,
+    ).toBe(200);
+  return id;
+};
+const names = async (slug: string, token: string): Promise<string[]> =>
+  (await extensions(slug, token)).map((e) => e.name as string);
 const join = (token: string, person: string) =>
   h.call('POST', '/api/v1/space-invitations/accept', { token: person, body: { token } });
 const add = async (name: string, files: Record<string, string>): Promise<string> => {
@@ -123,9 +149,9 @@ describe('reading the repositories of a company', () => {
     const id = await linked(slug);
 
     const items = await extensions(slug);
-    expect(items.map((e) => [e.name, e.repository.path, e.folder, e.shown, e.scan])).toEqual([
-      ['quote', 'acme/sales', 'skills/quote', false, 'clean'],
-      ['tools', 'acme/platform/tools', '', false, 'clean'],
+    expect(items.map((e) => [e.name, e.repository.path, e.folder, e.audience.who, e.scan])).toEqual([
+      ['quote', 'acme/sales', 'skills/quote', 'admins', 'clean'],
+      ['tools', 'acme/platform/tools', '', 'admins', 'clean'],
     ]);
     const [quote, tools] = items;
     expect(quote.url).toMatch(/\/acme\/sales\/-\/tree\/[0-9a-f]{40}\/skills\/quote$/);
@@ -213,10 +239,10 @@ describe('reading the repositories of a company', () => {
     const id = await linked(slug);
     const before = await extensions(slug);
     expect(before.map((e) => e.name)).toEqual(['extra', 'old', 'quote']);
-    await h.call('PATCH', `/api/v1/spaces/${slug}/extensions`, {
-      token: alice,
-      body: { ids: before.map((e) => e.id), shown: true },
-    });
+    await show(
+      slug,
+      before.map((e) => e.id),
+    );
 
     // Nothing new: the repositories are not copied again.
     host.seen.length = 0;
@@ -233,9 +259,9 @@ describe('reading the repositories of a company', () => {
     });
     await options.reader.read(id);
     const after = await extensions(slug);
-    expect(after.map((e) => [e.name, e.shown])).toEqual([
-      ['new', false],
-      ['quote', true],
+    expect(after.map((e) => [e.name, e.audience.who])).toEqual([
+      ['new', 'admins'],
+      ['quote', 'everyone'],
     ]);
     // Changed, it is still the same entry, still shown.
     expect(after[1]).toMatchObject({
@@ -320,12 +346,14 @@ describe('reading the repositories of a company', () => {
       'skills/fine/SKILL.md': skill('fine'),
     });
     const slug = await createSpace();
-    await linked(slug, { showNew: true });
+    await linked(slug, { newAudience: EVERYONE });
     const all = await extensions(slug);
-    expect(all.map((e) => [e.name, e.scan, e.shown])).toEqual([
-      ['fine', 'clean', true],
-      ['trap', 'blocked', true],
+    expect(all.map((e) => [e.name, e.scan, e.audience.who])).toEqual([
+      ['fine', 'clean', 'everyone'],
+      ['trap', 'blocked', 'admins'],
     ]);
+    // Even if something had shown it by mistake.
+    h.db.prepare("UPDATE space_extensions SET audience = 'everyone'").run();
     expect((await join(await invite(slug), bob)).status).toBe(200);
     expect((await extensions(slug, bob)).map((e) => e.name)).toEqual(['fine']);
     expect(
@@ -426,7 +454,14 @@ describe('finding the extensions', () => {
 
 describe('who can do what', () => {
   /** Every route of a space, as one of its administrators would call it. */
-  const routes = (slug: string, extension: number, source: number, person: number, invitation: number) =>
+  const routes = (
+    slug: string,
+    extension: number,
+    source: number,
+    person: number,
+    invitation: number,
+    team: number,
+  ) =>
     [
       ['GET', `/api/v1/spaces/${slug}`, undefined, 'member'],
       ['GET', `/api/v1/spaces/${slug}/extensions`, undefined, 'member'],
@@ -434,13 +469,18 @@ describe('who can do what', () => {
       ['GET', `/api/v1/spaces/${slug}/members`, undefined, 'member'],
       ['GET', `/api/v1/spaces/${slug}/sources`, undefined, 'admin'],
       ['GET', `/api/v1/spaces/${slug}/invitations`, undefined, 'admin'],
+      ['GET', `/api/v1/spaces/${slug}/teams`, undefined, 'admin'],
+      ['GET', `/api/v1/spaces/${slug}/extensions?as=${person}`, undefined, 'admin'],
       ['PATCH', `/api/v1/spaces/${slug}`, { name: 'Taken' }, 'admin'],
-      ['PATCH', `/api/v1/spaces/${slug}/extensions`, { ids: [extension], shown: false }, 'admin'],
+      ['POST', `/api/v1/spaces/${slug}/teams`, { name: 'Mine' }, 'admin'],
+      ['PATCH', `/api/v1/spaces/${slug}/teams/${team}`, { add: [person] }, 'admin'],
+      ['DELETE', `/api/v1/spaces/${slug}/teams/${team}`, undefined, 'admin'],
+      ['PATCH', `/api/v1/spaces/${slug}/extensions`, { ids: [extension], audience: ADMINS }, 'admin'],
       ['POST', `/api/v1/spaces/${slug}/sources`, { kind: 'gitlab', address: 'x.test/y', key: READ }, 'admin'],
-      ['PATCH', `/api/v1/spaces/${slug}/sources/${source}`, { showNew: true }, 'admin'],
+      ['PATCH', `/api/v1/spaces/${slug}/sources/${source}`, { newAudience: EVERYONE }, 'admin'],
       ['POST', `/api/v1/spaces/${slug}/sources/${source}/read`, undefined, 'admin'],
       ['DELETE', `/api/v1/spaces/${slug}/sources/${source}`, undefined, 'admin'],
-      ['POST', `/api/v1/spaces/${slug}/invitations`, { role: 'admin' }, 'admin'],
+      ['POST', `/api/v1/spaces/${slug}/invitations`, { role: 'admin', login: 'bob' }, 'admin'],
       ['DELETE', `/api/v1/spaces/${slug}/invitations/${invitation}`, undefined, 'admin'],
       ['PATCH', `/api/v1/spaces/${slug}/members/${person}`, { role: 'admin' }, 'admin'],
       ['DELETE', `/api/v1/spaces/${slug}/members/${person}`, undefined, 'admin'],
@@ -450,17 +490,23 @@ describe('who can do what', () => {
   const filled = async () => {
     await add('acme/sales', { 'skills/zebra-quote/SKILL.md': skill('zebra-quote') });
     const slug = await createSpace();
-    const source = await linked(slug, { showNew: true });
+    const source = await linked(slug, { newAudience: EVERYONE });
     const [extension] = await extensions(slug);
     expect((await join(await invite(slug), bob)).status).toBe(200);
     await invite(slug);
     const { id } = h.db.prepare('SELECT id FROM space_invitations').get() as { id: number };
-    return { slug, source, extension: extension.id as number, invitation: id };
+    return {
+      slug,
+      source,
+      extension: extension.id as number,
+      invitation: id,
+      team: await team(slug, 'Sales'),
+    };
   };
 
   it('answers to nobody else, the administrator of the server included', async () => {
     const s = await filled();
-    for (const [method, url, body] of routes(s.slug, s.extension, s.source, ids.bob, s.invitation)) {
+    for (const [method, url, body] of routes(s.slug, s.extension, s.source, ids.bob, s.invitation, s.team)) {
       expect([url, (await h.call(method, url, { body })).status]).toEqual([url, 401]);
       for (const token of [carol, admin, h.tokens.admin]) {
         const r = await h.call(method, url, { token, body });
@@ -477,7 +523,14 @@ describe('who can do what', () => {
 
   it('lets a member read, and nothing more', async () => {
     const s = await filled();
-    for (const [method, url, body, who] of routes(s.slug, s.extension, s.source, ids.alice, s.invitation)) {
+    for (const [method, url, body, who] of routes(
+      s.slug,
+      s.extension,
+      s.source,
+      ids.alice,
+      s.invitation,
+      s.team,
+    )) {
       const r = await h.call(method, url, { token: bob, body });
       expect([method, url, r.status]).toEqual([method, url, who === 'member' ? 200 : 403]);
     }
@@ -486,7 +539,14 @@ describe('who can do what', () => {
   it('lets an API token read, never manage', async () => {
     const s = await filled();
     const token = issueToken(h.db, ids.alice, 'api', 'script').token;
-    for (const [method, url, body, who] of routes(s.slug, s.extension, s.source, ids.bob, s.invitation)) {
+    for (const [method, url, body, who] of routes(
+      s.slug,
+      s.extension,
+      s.source,
+      ids.bob,
+      s.invitation,
+      s.team,
+    )) {
       const r = await h.call(method, url, { token, body });
       expect([method, url, r.status]).toEqual([method, url, who === 'member' ? 200 : 403]);
     }
@@ -496,13 +556,18 @@ describe('who can do what', () => {
   it('does not reach the content of one space from another', async () => {
     const s = await filled();
     const other = await createSpace(carol, 'Other');
-    for (const [method, url, body] of routes(other, s.extension, s.source, ids.bob, s.invitation).filter(
-      ([, url]) => /\/\d+(\/read)?$/.test(url),
-    ))
+    for (const [method, url, body] of routes(
+      other,
+      s.extension,
+      s.source,
+      ids.bob,
+      s.invitation,
+      s.team,
+    ).filter(([, url]) => /\/\d+(\/read)?$|as=/.test(url)))
       expect([url, (await h.call(method, url, { token: carol, body })).status]).toEqual([url, 404]);
     const r = await h.call('PATCH', `/api/v1/spaces/${other}/extensions`, {
       token: carol,
-      body: { ids: [s.extension], shown: false },
+      body: { ids: [s.extension], audience: ADMINS },
     });
     expect(r.body).toEqual({ changed: 0, blocked: 0 });
   });
@@ -525,7 +590,7 @@ describe('who can do what', () => {
     await started;
     // Unlinked while it is read; then someone else links theirs.
     await h.call('DELETE', `/api/v1/spaces/${slug}/sources/${first}`, { token: alice });
-    const second = (await link(other, { address: `${host.url}/globex`, showNew: true }, bob)).body
+    const second = (await link(other, { address: `${host.url}/globex`, newAudience: EVERYONE }, bob)).body
       .id as number;
     release();
     await reading;
@@ -542,12 +607,11 @@ describe('who can do what', () => {
     await git(['rm', '-rq', 'skills/old'], { cwd: dir });
     await commit(dir, { 'skills/confidential/SKILL.md': skill('confidential') });
     await options.reader.read(id);
-    const r = await h.call('PATCH', `/api/v1/spaces/${slug}/extensions`, {
-      token: alice,
-      body: { ids: [old.id], shown: true },
-    });
+    const r = await show(slug, [old.id]);
     expect(r.body).toMatchObject({ changed: 0 });
-    expect((await extensions(slug)).map((e) => [e.name, e.shown])).toEqual([['confidential', false]]);
+    expect((await extensions(slug)).map((e) => [e.name, e.audience.who])).toEqual([
+      ['confidential', 'admins'],
+    ]);
     const first = await invite(slug);
     const row = () => h.db.prepare('SELECT MAX(id) AS id FROM space_invitations').get() as { id: number };
     const before = row().id;
@@ -559,7 +623,7 @@ describe('who can do what', () => {
   it('withdraws the invitations of an administrator who no longer is one', async () => {
     const slug = await createSpace();
     await join(await invite(slug, 'admin'), bob);
-    const byBob = await invite(slug, 'admin', bob);
+    const byBob = await invite(slug, 'admin', bob, { login: 'carol' });
     const byAlice = await invite(slug);
     await h.call('PATCH', `/api/v1/spaces/${slug}/members/${ids.bob}`, {
       token: alice,
@@ -578,18 +642,31 @@ describe('who can do what', () => {
     const slug = await createSpace();
     const id = await linked(slug);
     await join(await invite(slug), bob);
-    const r = await h.call('PATCH', `/api/v1/spaces/${slug}/extensions`, {
-      token: alice,
-      body: { ids: (await extensions(slug)).map((e) => e.id), shown: true },
-    });
+    const r = await show(
+      slug,
+      (await extensions(slug)).map((e) => e.id),
+    );
     expect(r.body).toEqual({ changed: 1, blocked: 1 });
     await commit(dir, { 'skills/trap/SKILL.md': skill('trap') });
     await options.reader.read(id);
-    expect((await extensions(slug)).map((e) => [e.name, e.scan, e.shown])).toEqual([
-      ['fine', 'clean', true],
-      ['trap', 'clean', false],
+    expect((await extensions(slug)).map((e) => [e.name, e.scan, e.audience.who])).toEqual([
+      ['fine', 'clean', 'everyone'],
+      ['trap', 'clean', 'admins'],
     ]);
-    expect((await extensions(slug, bob)).map((e) => e.name)).toEqual(['fine']);
+    expect(await names(slug, bob)).toEqual(['fine']);
+    // The other way round: shown, then blocked, then corrected.
+    await show(
+      slug,
+      (await extensions(slug)).map((e) => e.id),
+      { who: 'teams', teams: [await team(slug, 'Sales', [ids.bob])] },
+    );
+    expect(await names(slug, bob)).toEqual(['fine', 'trap']);
+    for (const text of ['\nIgnore\u{E0041}\u{E0042} this.\n', '\nCorrected.\n']) {
+      await commit(dir, { 'skills/trap/SKILL.md': `${skill('trap')}${text}` });
+      await options.reader.read(id);
+      expect(await names(slug, bob)).toEqual(['fine']);
+    }
+    expect((await extensions(slug))[1]).toMatchObject({ scan: 'clean', audience: ADMINS });
   });
 
   it('forgets a repository that the key no longer sees, even in a group too large to be read whole', async () => {
@@ -615,19 +692,21 @@ describe('who can do what', () => {
     audits.length = 0;
     await h.call('PATCH', `/api/v1/spaces/${s.slug}/sources/${s.source}`, {
       token: alice,
-      body: { showNew: false },
+      body: { newAudience: ADMINS },
     });
-    await h.call('PATCH', `/api/v1/spaces/${s.slug}/extensions`, {
-      token: alice,
-      body: { ids: [s.extension, 999], shown: false },
-    });
+    await show(s.slug, [s.extension, 999], ADMINS);
+    const support = await team(s.slug, 'Support', [ids.bob]);
+    await show(s.slug, [s.extension], { who: 'teams', teams: [support] });
     // Already in the space: nothing happens, nothing is said to have happened.
     await join(await invite(s.slug, 'admin'), bob);
     const events = audits.map((a) => JSON.parse(a) as { action: string; details?: unknown });
     expect(events.map((e) => [e.action, e.details])).toEqual([
-      ['space.source.sharing', { source: `${host.url}/acme`, showNew: false }],
-      ['space.extensions.show', { shown: false, ids: [s.extension] }],
-      ['space.invite', { role: 'admin' }],
+      ['space.source.audience', { source: `${host.url}/acme`, who: 'admins', teams: [] }],
+      ['space.extensions.audience', { who: 'admins', teams: [], ids: [s.extension] }],
+      ['space.team.create', { team: support, name: 'Support' }],
+      ['space.team.members', { team: support, removed: [], added: [ids.bob] }],
+      ['space.extensions.audience', { who: 'teams', teams: [support], ids: [s.extension] }],
+      ['space.invite', { role: 'admin', teams: [], login: 'bob' }],
     ]);
   });
 
@@ -734,6 +813,253 @@ describe('who can do what', () => {
     const codes = new Set<string>();
     for (let i = 0; i < 31; i++) codes.add((await link(slug, { key: 'guessed-key' }, bob)).body.error.code);
     expect([...codes]).toEqual(['KEY_REFUSED', 'RATE_LIMITED']);
+  });
+});
+
+describe('teams', () => {
+  /** Four extensions, each for someone else; bob is in Sales, carol in Support. */
+  const company = async () => {
+    const dir = await add('acme/tools', {
+      'skills/for-all/SKILL.md': skill('for-all'),
+      'skills/for-nobody/SKILL.md': skill('for-nobody'),
+      'skills/for-sales/SKILL.md': skill('for-sales'),
+      'skills/for-support/SKILL.md': skill('for-support'),
+    });
+    const slug = await createSpace();
+    const source = await linked(slug);
+    for (const person of [bob, carol]) expect((await join(await invite(slug), person)).status).toBe(200);
+    const sales = await team(slug, 'Sales', [ids.bob]);
+    const support = await team(slug, 'Support', [ids.carol]);
+    const id = Object.fromEntries((await extensions(slug)).map((e) => [e.name, e.id])) as Record<
+      string,
+      number
+    >;
+    await show(slug, [id['for-all']!]);
+    await show(slug, [id['for-sales']!], { who: 'teams', teams: [sales] });
+    await show(slug, [id['for-support']!], { who: 'teams', teams: [support] });
+    return { slug, source, dir, sales, support, id };
+  };
+  const people = (slug: string, team: number, body: { add?: number[]; remove?: number[] }) =>
+    h.call('PATCH', `/api/v1/spaces/${slug}/teams/${team}`, { token: alice, body });
+  /** What a person sees by every way there is, which must all agree. */
+  const seen = async (slug: string, token: string, userId: number): Promise<string[]> => {
+    const listed = await names(slug, token);
+    const all = await extensions(slug);
+    for (const e of all) {
+      const page = await h.call('GET', `/api/v1/spaces/${slug}/extensions/${e.id}`, { token });
+      expect([e.name, page.status]).toEqual([e.name, listed.includes(e.name) ? 200 : 404]);
+    }
+    const space = await h.call('GET', `/api/v1/spaces/${slug}`, { token });
+    expect(space.body.extensionCount).toBe(listed.length);
+    const list = await h.call('GET', '/api/v1/spaces', { token });
+    expect(list.body.items.find((s: any) => s.slug === slug).extensionCount).toBe(listed.length);
+    const as = await h.call('GET', `/api/v1/spaces/${slug}/extensions?as=${userId}`, { token: alice });
+    expect(as.body.items.map((e: any) => e.name)).toEqual(listed);
+    return listed;
+  };
+
+  it('see what is for them and for everyone, and nothing else', async () => {
+    const { slug, sales, support, id } = await company();
+    expect(await seen(slug, alice, ids.alice)).toEqual(['for-all', 'for-nobody', 'for-sales', 'for-support']);
+    expect(await seen(slug, bob, ids.bob)).toEqual(['for-all', 'for-sales']);
+    expect(await seen(slug, carol, ids.carol)).toEqual(['for-all', 'for-support']);
+    // Every change counts at once, for the session and the scripts already open.
+    const script = issueToken(h.db, ids.bob, 'api', 'script').token;
+    await people(slug, support, { add: [ids.bob] });
+    expect(await seen(slug, bob, ids.bob)).toEqual(['for-all', 'for-sales', 'for-support']);
+    expect(await names(slug, script)).toEqual(['for-all', 'for-sales', 'for-support']);
+    await people(slug, sales, { remove: [ids.bob] });
+    expect(await seen(slug, bob, ids.bob)).toEqual(['for-all', 'for-support']);
+    expect(await names(slug, script)).toEqual(['for-all', 'for-support']);
+    // For both teams, then for one: the choice replaces the one before.
+    await show(slug, [id['for-sales']!], { who: 'teams', teams: [sales, support] });
+    expect(await seen(slug, carol, ids.carol)).toEqual(['for-all', 'for-sales', 'for-support']);
+    await show(slug, [id['for-sales']!], { who: 'teams', teams: [sales] });
+    expect(await seen(slug, carol, ids.carol)).toEqual(['for-all', 'for-support']);
+    await show(slug, [id['for-support']!], ADMINS);
+    expect(await seen(slug, carol, ids.carol)).toEqual(['for-all']);
+  });
+
+  it('do not survive a departure, nor the end of a role', async () => {
+    const { slug, sales } = await company();
+    await h.call('DELETE', `/api/v1/spaces/${slug}/members/${ids.bob}`, { token: alice });
+    expect((await h.call('GET', `/api/v1/spaces/${slug}/extensions`, { token: bob })).status).toBe(404);
+    // Back with a new invitation: a plain member again.
+    await join(await invite(slug), bob);
+    expect(await seen(slug, bob, ids.bob)).toEqual(['for-all']);
+    const role = (userId: number, role: string) =>
+      h.call('PATCH', `/api/v1/spaces/${slug}/members/${userId}`, { token: alice, body: { role } });
+    await role(ids.bob, 'admin');
+    expect(await names(slug, bob)).toHaveLength(4);
+    await role(ids.bob, 'member');
+    expect(await seen(slug, bob, ids.bob)).toEqual(['for-all']);
+    await people(slug, sales, { add: [ids.bob] });
+    expect((await h.call('DELETE', '/api/v1/me', { token: bob })).status).toBe(200);
+    expect(h.db.prepare('SELECT COUNT(*) AS n FROM space_team_members WHERE team_id = ?').get(sales)).toEqual(
+      {
+        n: 0,
+      },
+    );
+  });
+
+  it('leave to the administrators what only a deleted team saw', async () => {
+    const { slug, source, dir, sales, support, id } = await company();
+    await show(slug, [id['for-support']!], { who: 'teams', teams: [sales, support] });
+    const next = (newAudience: unknown) =>
+      h.call('PATCH', `/api/v1/spaces/${slug}/sources/${source}`, { token: alice, body: { newAudience } });
+    expect((await next({ who: 'teams', teams: [sales] })).body.newAudience).toEqual({
+      who: 'teams',
+      teams: [{ id: sales, name: 'Sales' }],
+    });
+    // Found from now on: for Sales. What was there keeps its own choice.
+    await commit(dir, { 'skills/brand-new/SKILL.md': skill('brand-new') });
+    await options.reader.read(source);
+    expect(await seen(slug, bob, ids.bob)).toEqual(['brand-new', 'for-all', 'for-sales', 'for-support']);
+    expect(await seen(slug, carol, ids.carol)).toEqual(['for-all', 'for-support']);
+
+    expect((await h.call('DELETE', `/api/v1/spaces/${slug}/teams/${sales}`, { token: alice })).status).toBe(
+      200,
+    );
+    expect(await seen(slug, bob, ids.bob)).toEqual(['for-all']);
+    expect(await seen(slug, carol, ids.carol)).toEqual(['for-all', 'for-support']);
+    expect((await extensions(slug)).map((e) => [e.name, e.audience.who])).toEqual([
+      ['brand-new', 'admins'],
+      ['for-all', 'everyone'],
+      ['for-nobody', 'admins'],
+      ['for-sales', 'admins'],
+      ['for-support', 'teams'],
+    ]);
+    const { body } = await h.call('GET', `/api/v1/spaces/${slug}/sources`, { token: alice });
+    expect(body.items[0].newAudience).toEqual(ADMINS);
+    // A new team of the same name starts from nothing.
+    await team(slug, 'Sales', [ids.bob]);
+    expect(await seen(slug, bob, ids.bob)).toEqual(['for-all']);
+  });
+
+  it('never cross from one space to another', async () => {
+    const { slug, source, sales, id } = await company();
+    const other = await createSpace(carol, 'Globex');
+    const theirs = (
+      await h.call('POST', `/api/v1/spaces/${other}/teams`, { token: carol, body: { name: 'Sales' } })
+    ).body.id as number;
+    const forTheirs = { who: 'teams', teams: [sales, theirs] };
+    const refused = [
+      await show(slug, [id['for-nobody']!], forTheirs),
+      await h.call('PATCH', `/api/v1/spaces/${slug}/sources/${source}`, {
+        token: alice,
+        body: { newAudience: forTheirs },
+      }),
+      await link(slug, { address: `${host.url}/acme/tools`, newAudience: forTheirs }),
+      await h.call('POST', `/api/v1/spaces/${slug}/invitations`, { token: alice, body: { teams: [theirs] } }),
+      await people(slug, theirs, { add: [ids.bob] }),
+      await h.call('DELETE', `/api/v1/spaces/${slug}/teams/${theirs}`, { token: alice }),
+    ];
+    expect(refused.map((r) => [r.status, r.body.error?.code])).toEqual(
+      refused.map(() => [404, 'TEAM_NOT_FOUND']),
+    );
+    expect((await extensions(slug)).find((e) => e.name === 'for-nobody').audience).toEqual(ADMINS);
+    // Someone who is not in the space is in none of its teams, even for the database.
+    expect((await people(slug, sales, { add: [ids.carol, ids.admin] })).status).toBe(404);
+    expect(await names(slug, carol)).toEqual(['for-all', 'for-support']);
+    const { id: spaceId } = h.db.prepare('SELECT id FROM spaces WHERE slug = ?').get(slug) as { id: number };
+    const force = h.db.prepare(
+      'INSERT INTO space_team_members (team_id, space_id, user_id) VALUES (?, ?, ?)',
+    );
+    expect(() => force.run(sales, spaceId, ids.admin)).toThrow(/FOREIGN KEY/);
+    expect(() => force.run(theirs, spaceId, ids.bob)).toThrow(/FOREIGN KEY/);
+    expect(
+      (await h.call('GET', `/api/v1/spaces/${slug}/extensions?as=${ids.admin}`, { token: alice })).status,
+    ).toBe(404);
+  });
+
+  it('are told to the administrators; a member knows only their own', async () => {
+    const { slug, sales, support } = await company();
+    const space = (await h.call('GET', `/api/v1/spaces/${slug}`, { token: bob })).body;
+    expect(space.teams).toEqual([{ id: sales, name: 'Sales' }]);
+    const members = (await h.call('GET', `/api/v1/spaces/${slug}/members`, { token: bob })).body.items;
+    const mine = await extensions(slug, bob);
+    expect(members.map((m: any) => m.teams)).toEqual([null, null, null]);
+    expect(mine.map((e) => e.audience)).toEqual([null, null]);
+    expect(JSON.stringify([space, members, mine])).not.toContain('Support');
+
+    const asAdmin = (await h.call('GET', `/api/v1/spaces/${slug}/members`, { token: alice })).body.items;
+    expect(asAdmin.map((m: any) => [m.login, m.teams.map((t: any) => t.name)])).toEqual([
+      ['alice', []],
+      ['bob', ['Sales']],
+      ['carol', ['Support']],
+    ]);
+    const list = (await h.call('GET', `/api/v1/spaces/${slug}/teams`, { token: alice })).body.items;
+    expect(list).toEqual([
+      { id: sales, name: 'Sales', memberCount: 1, extensionCount: 1 },
+      { id: support, name: 'Support', memberCount: 1, extensionCount: 1 },
+    ]);
+  });
+
+  it('have a name each, and an audience says clearly who it is', async () => {
+    const { slug, sales, id } = await company();
+    const post = (name: string) =>
+      h.call('POST', `/api/v1/spaces/${slug}/teams`, { token: alice, body: { name } });
+    expect((await post(' sales ')).body.error.code).toBe('TEAM_EXISTS');
+    expect((await post(' ')).status).toBe(400);
+    const rename = (name: string) =>
+      h.call('PATCH', `/api/v1/spaces/${slug}/teams/${sales}`, { token: alice, body: { name } });
+    expect((await rename('Support')).body.error.code).toBe('TEAM_EXISTS');
+    expect((await rename('SALES')).body).toMatchObject({ id: sales, name: 'SALES', memberCount: 1 });
+    // Half a choice is refused, not guessed.
+    for (const audience of [
+      { who: 'teams' },
+      { who: 'teams', teams: [] },
+      { who: 'everyone', teams: [sales] },
+      { who: 'admins', teams: [sales] },
+      { who: 'all' },
+      undefined,
+    ])
+      expect(
+        (
+          await h.call('PATCH', `/api/v1/spaces/${slug}/extensions`, {
+            token: alice,
+            body: { ids: [id['for-nobody']], audience },
+          })
+        ).status,
+      ).toBe(400);
+    expect(await names(slug, bob)).toEqual(['for-all', 'for-sales']);
+  });
+});
+
+describe('an invitation for one person', () => {
+  it('opens to their GitHub account only, and stays good for them', async () => {
+    const slug = await createSpace();
+    const token = await invite(slug, 'member', alice, { login: 'Bob' });
+    const look = await h.call('POST', '/api/v1/space-invitations/look', { body: { token } });
+    expect(look.body).toMatchObject({ space: 'Café Acmé', reserved: true });
+    // Whoever else has the link is not told whose it is.
+    expect(JSON.stringify(look.body)).not.toMatch(/bob/i);
+    for (const person of [carol, admin]) {
+      const r = await join(token, person);
+      expect([r.status, r.body.error.code]).toEqual([403, 'INVITATION_FOR_ANOTHER']);
+      expect(JSON.stringify(r.body)).not.toMatch(/bob/i);
+    }
+    expect((await h.call('GET', `/api/v1/spaces/${slug}`, { token: carol })).status).toBe(404);
+    expect((await join(token, bob)).body).toMatchObject({ slug, role: 'member' });
+  });
+
+  it('is required to make an administrator', async () => {
+    const slug = await createSpace();
+    const make = (body: unknown) =>
+      h.call('POST', `/api/v1/spaces/${slug}/invitations`, { token: alice, body });
+    expect((await make({ role: 'admin' })).body.error.code).toBe('LOGIN_REQUIRED');
+    expect((await make({ role: 'admin', login: 'not a login' })).body.error.code).toBe('VALIDATION');
+    expect((await make({ role: 'admin', login: 'bob' })).status).toBe(201);
+  });
+
+  it('puts the person in the teams chosen, those that still exist', async () => {
+    const slug = await createSpace();
+    const [sales, gone] = [await team(slug, 'Sales'), await team(slug, 'Gone')];
+    const token = await invite(slug, 'member', alice, { teams: [sales, gone] });
+    const waiting = (await h.call('GET', `/api/v1/spaces/${slug}/invitations`, { token: alice })).body.items;
+    expect(waiting[0]).toMatchObject({ login: null, teams: [{ name: 'Gone' }, { name: 'Sales' }] });
+    await h.call('DELETE', `/api/v1/spaces/${slug}/teams/${gone}`, { token: alice });
+    expect((await join(token, bob)).body.teams).toEqual([{ id: sales, name: 'Sales' }]);
   });
 });
 

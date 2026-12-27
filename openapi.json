@@ -1578,6 +1578,13 @@
           "role": {
             "$ref": "#/components/schemas/SpaceRole"
           },
+          "teams": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SpaceTeamRef"
+            },
+            "description": "Your teams in it."
+          },
           "extensionCount": {
             "type": "integer",
             "description": "Extensions you can see."
@@ -1593,6 +1600,7 @@
           "slug",
           "name",
           "role",
+          "teams",
           "extensionCount",
           "memberCount",
           "createdAt"
@@ -1605,6 +1613,21 @@
           "member"
         ],
         "description": "Your role in it."
+      },
+      "SpaceTeamRef": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "integer"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name"
+        ]
       },
       "SpaceExtension": {
         "type": "object",
@@ -1653,9 +1676,8 @@
               "blocked"
             ]
           },
-          "shown": {
-            "type": "boolean",
-            "description": "Shown to the members. One that the security scan blocks is never shown to them."
+          "audience": {
+            "$ref": "#/components/schemas/SpaceAudience"
           },
           "repository": {
             "type": "object",
@@ -1696,13 +1718,40 @@
           "nativePlugin",
           "contents",
           "scan",
-          "shown",
+          "audience",
           "repository",
           "folder",
           "url",
           "foundAt",
           "changedAt"
         ]
+      },
+      "SpaceAudience": {
+        "type": [
+          "object",
+          "null"
+        ],
+        "properties": {
+          "who": {
+            "type": "string",
+            "enum": [
+              "admins",
+              "teams",
+              "everyone"
+            ]
+          },
+          "teams": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SpaceTeamRef"
+            }
+          }
+        },
+        "required": [
+          "who",
+          "teams"
+        ],
+        "description": "Told to the administrators of the space only. One that the security scan blocks is always for `admins`."
       },
       "SpaceExtensionDetail": {
         "type": "object",
@@ -1748,9 +1797,8 @@
               "blocked"
             ]
           },
-          "shown": {
-            "type": "boolean",
-            "description": "Shown to the members. One that the security scan blocks is never shown to them."
+          "audience": {
+            "$ref": "#/components/schemas/SpaceAudience"
           },
           "repository": {
             "type": "object",
@@ -1931,7 +1979,7 @@
           "tools",
           "nativePlugin",
           "scan",
-          "shown",
+          "audience",
           "repository",
           "folder",
           "url",
@@ -1942,6 +1990,31 @@
           "files",
           "findings",
           "commit"
+        ]
+      },
+      "SpaceAudienceChoice": {
+        "type": "object",
+        "properties": {
+          "who": {
+            "type": "string",
+            "enum": [
+              "admins",
+              "teams",
+              "everyone"
+            ]
+          },
+          "teams": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "exclusiveMinimum": 0
+            },
+            "maxItems": 100,
+            "default": []
+          }
+        },
+        "required": [
+          "who"
         ]
       },
       "SpaceSource": {
@@ -1977,9 +2050,15 @@
               "null"
             ]
           },
-          "showNew": {
-            "type": "boolean",
-            "description": "The extensions found from now on are shown to the whole space at once."
+          "newAudience": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/SpaceAudience"
+              },
+              {
+                "description": "Who sees at once the extensions found from now on."
+              }
+            ]
           },
           "reading": {
             "type": "boolean"
@@ -2073,7 +2152,7 @@
           "path",
           "keyCanWrite",
           "keyExpiresAt",
-          "showNew",
+          "newAudience",
           "reading",
           "problem",
           "truncated",
@@ -2104,12 +2183,46 @@
               },
               "joinedAt": {
                 "type": "string"
+              },
+              "teams": {
+                "type": [
+                  "array",
+                  "null"
+                ],
+                "items": {
+                  "$ref": "#/components/schemas/SpaceTeamRef"
+                },
+                "description": "Told to the administrators of the space only."
               }
             },
             "required": [
               "userId",
               "role",
-              "joinedAt"
+              "joinedAt",
+              "teams"
+            ]
+          }
+        ]
+      },
+      "SpaceTeam": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/SpaceTeamRef"
+          },
+          {
+            "type": "object",
+            "properties": {
+              "memberCount": {
+                "type": "integer"
+              },
+              "extensionCount": {
+                "type": "integer",
+                "description": "Shown to this team in particular, besides what everyone sees."
+              }
+            },
+            "required": [
+              "memberCount",
+              "extensionCount"
             ]
           }
         ]
@@ -2136,6 +2249,20 @@
               "null"
             ]
           },
+          "login": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The only GitHub account that can use it; null when whoever has it can."
+          },
+          "teams": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SpaceTeamRef"
+            },
+            "description": "Teams the person joins with it."
+          },
           "invitedBy": {
             "type": [
               "string",
@@ -2153,6 +2280,8 @@
           "id",
           "role",
           "note",
+          "login",
+          "teams",
           "invitedBy",
           "createdAt",
           "expiresAt"
@@ -7541,7 +7670,7 @@
           "Spaces"
         ],
         "summary": "Extensions of a private space",
-        "description": "A member sees those that are shown; an administrator, all of them.",
+        "description": "A member sees those shown to everyone or to one of their teams; an administrator, all of them. `as` gives an administrator what someone else sees, to check it.",
         "security": [
           {
             "bearerAuth": []
@@ -7557,6 +7686,17 @@
             "required": true,
             "name": "slug",
             "in": "path"
+          },
+          {
+            "schema": {
+              "type": "integer",
+              "exclusiveMinimum": 0,
+              "description": "A person of the space (its administrators only)."
+            },
+            "required": false,
+            "description": "A person of the space (its administrators only).",
+            "name": "as",
+            "in": "query"
           }
         ],
         "responses": {
@@ -7581,8 +7721,28 @@
               }
             }
           },
+          "400": {
+            "description": "Invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
           "401": {
             "description": "Authentication required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Insufficient rights",
             "content": {
               "application/json": {
                 "schema": {
@@ -7607,7 +7767,7 @@
         "tags": [
           "Spaces"
         ],
-        "summary": "Shows extensions to the members of a private space, or hides them",
+        "summary": "Chooses who sees extensions of a private space",
         "security": [
           {
             "bearerAuth": []
@@ -7641,13 +7801,13 @@
                     "minItems": 1,
                     "maxItems": 5000
                   },
-                  "shown": {
-                    "type": "boolean"
+                  "audience": {
+                    "$ref": "#/components/schemas/SpaceAudienceChoice"
                   }
                 },
                 "required": [
                   "ids",
-                  "shown"
+                  "audience"
                 ]
               }
             }
@@ -7666,7 +7826,7 @@
                     },
                     "blocked": {
                       "type": "integer",
-                      "description": "Those that the security check blocks: they stay hidden, even once corrected."
+                      "description": "Those that the security check blocks: they stay for the administrators, even once corrected."
                     }
                   },
                   "required": [
@@ -7911,9 +8071,8 @@
                     "type": "string",
                     "pattern": "^[\\x21-\\x7e]{8,4096}$"
                   },
-                  "showNew": {
-                    "type": "boolean",
-                    "default": false
+                  "newAudience": {
+                    "$ref": "#/components/schemas/SpaceAudienceChoice"
                   }
                 },
                 "required": [
@@ -8052,8 +8211,8 @@
                     "type": "string",
                     "pattern": "^[\\x21-\\x7e]{8,4096}$"
                   },
-                  "showNew": {
-                    "type": "boolean"
+                  "newAudience": {
+                    "$ref": "#/components/schemas/SpaceAudienceChoice"
                   }
                 }
               }
@@ -8602,6 +8761,408 @@
         }
       }
     },
+    "/api/v1/spaces/{slug}/teams": {
+      "get": {
+        "tags": [
+          "Spaces"
+        ],
+        "summary": "Teams of a private space (its administrators)",
+        "description": "A member finds their own teams in the space itself.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+              "example": "acme-7k2d"
+            },
+            "required": true,
+            "name": "slug",
+            "in": "path"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Teams",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/SpaceTeam"
+                      }
+                    }
+                  },
+                  "required": [
+                    "items"
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Insufficient rights",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "Spaces"
+        ],
+        "summary": "Creates a team in a private space",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+              "example": "acme-7k2d"
+            },
+            "required": true,
+            "name": "slug",
+            "in": "path"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 60
+                  }
+                },
+                "required": [
+                  "name"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Team created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SpaceTeam"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Insufficient rights",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/spaces/{slug}/teams/{id}": {
+      "patch": {
+        "tags": [
+          "Spaces"
+        ],
+        "summary": "Renames a team, or changes who is in it",
+        "description": "`add` and `remove` name people of the space. What the team sees is chosen on the extensions.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+              "example": "acme-7k2d"
+            },
+            "required": true,
+            "name": "slug",
+            "in": "path"
+          },
+          {
+            "schema": {
+              "type": "integer",
+              "exclusiveMinimum": 0
+            },
+            "required": true,
+            "name": "id",
+            "in": "path"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 60
+                  },
+                  "add": {
+                    "type": "array",
+                    "items": {
+                      "type": "integer",
+                      "exclusiveMinimum": 0
+                    },
+                    "maxItems": 500,
+                    "default": []
+                  },
+                  "remove": {
+                    "type": "array",
+                    "items": {
+                      "type": "integer",
+                      "exclusiveMinimum": 0
+                    },
+                    "maxItems": 500,
+                    "default": []
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Team",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SpaceTeam"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Insufficient rights",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "Spaces"
+        ],
+        "summary": "Deletes a team of a private space",
+        "description": "Its people stay in the space. What only this team saw is then seen by the administrators only.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+              "example": "acme-7k2d"
+            },
+            "required": true,
+            "name": "slug",
+            "in": "path"
+          },
+          {
+            "schema": {
+              "type": "integer",
+              "exclusiveMinimum": 0
+            },
+            "required": true,
+            "name": "id",
+            "in": "path"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    }
+                  },
+                  "required": [
+                    "ok"
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Insufficient rights",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/spaces/{slug}/invitations": {
       "get": {
         "tags": [
@@ -8684,7 +9245,7 @@
           "Spaces"
         ],
         "summary": "Makes an invitation to a private space",
-        "description": "For one person, during 7 days. The token is returned only once: only its hash is kept.",
+        "description": "For one person, during 7 days. The token is returned only once: only its hash is kept. With `login`, only that GitHub account can use it; an invitation that makes an administrator must have one.",
         "security": [
           {
             "bearerAuth": []
@@ -8723,6 +9284,19 @@
                     "type": "string",
                     "maxLength": 80,
                     "description": "Who it is for."
+                  },
+                  "login": {
+                    "type": "string",
+                    "pattern": "^[a-z\\d][a-z\\d_-]{0,99}$/i"
+                  },
+                  "teams": {
+                    "type": "array",
+                    "items": {
+                      "type": "integer",
+                      "exclusiveMinimum": 0
+                    },
+                    "maxItems": 100,
+                    "default": []
                   }
                 }
               }
@@ -8949,6 +9523,10 @@
                         }
                       ]
                     },
+                    "reserved": {
+                      "type": "boolean",
+                      "description": "Only one GitHub account can use it."
+                    },
                     "expiresAt": {
                       "type": "string"
                     }
@@ -8957,6 +9535,7 @@
                     "space",
                     "invitedBy",
                     "role",
+                    "reserved",
                     "expiresAt"
                   ]
                 }

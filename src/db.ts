@@ -288,6 +288,7 @@ export const MIGRATIONS: string[] = [
     token_hash TEXT NOT NULL UNIQUE,
     role TEXT NOT NULL CHECK (role IN ('admin','member')),
     note TEXT,
+    login TEXT COLLATE NOCASE,
     created_by INTEGER REFERENCES users(id) ON DELETE CASCADE,
     created_at TEXT NOT NULL,
     expires_at TEXT NOT NULL
@@ -301,7 +302,7 @@ export const MIGRATIONS: string[] = [
     sealed_key TEXT NOT NULL,
     key_can_write INTEGER,
     key_expires_at TEXT,
-    show_new INTEGER NOT NULL DEFAULT 0,
+    new_audience TEXT NOT NULL CHECK (new_audience IN ('admins','teams','everyone')),
     problem TEXT,
     truncated INTEGER NOT NULL DEFAULT 0,
     read_at TEXT,
@@ -336,10 +337,45 @@ export const MIGRATIONS: string[] = [
     findings TEXT NOT NULL,
     scan_blocked INTEGER NOT NULL,
     fingerprint TEXT NOT NULL,
-    shown INTEGER NOT NULL,
+    audience TEXT NOT NULL CHECK (audience IN ('admins','teams','everyone')),
     found_at TEXT NOT NULL,
     changed_at TEXT NOT NULL,
     UNIQUE (repository_id, folder)
+  );
+  CREATE TABLE space_teams (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    space_id INTEGER NOT NULL REFERENCES spaces(id) ON DELETE CASCADE,
+    name TEXT NOT NULL COLLATE NOCASE,
+    created_at TEXT NOT NULL,
+    UNIQUE (space_id, name),
+    UNIQUE (id, space_id)
+  );
+  -- The space is written again here, so that the database itself refuses in a team someone who is not
+  -- in its space, and takes out of the teams whoever leaves the space.
+  CREATE TABLE space_team_members (
+    team_id INTEGER NOT NULL,
+    space_id INTEGER NOT NULL,
+    user_id INTEGER NOT NULL,
+    PRIMARY KEY (team_id, user_id),
+    FOREIGN KEY (team_id, space_id) REFERENCES space_teams(id, space_id) ON DELETE CASCADE,
+    FOREIGN KEY (space_id, user_id) REFERENCES space_members(space_id, user_id) ON DELETE CASCADE
+  );
+  CREATE INDEX idx_space_team_members_user ON space_team_members(space_id, user_id);
+  CREATE TABLE space_extension_teams (
+    extension_id INTEGER NOT NULL REFERENCES space_extensions(id) ON DELETE CASCADE,
+    team_id INTEGER NOT NULL REFERENCES space_teams(id) ON DELETE CASCADE,
+    PRIMARY KEY (extension_id, team_id)
+  );
+  CREATE INDEX idx_space_extension_teams_team ON space_extension_teams(team_id);
+  CREATE TABLE space_source_teams (
+    source_id INTEGER NOT NULL REFERENCES space_sources(id) ON DELETE CASCADE,
+    team_id INTEGER NOT NULL REFERENCES space_teams(id) ON DELETE CASCADE,
+    PRIMARY KEY (source_id, team_id)
+  );
+  CREATE TABLE space_invitation_teams (
+    invitation_id INTEGER NOT NULL REFERENCES space_invitations(id) ON DELETE CASCADE,
+    team_id INTEGER NOT NULL REFERENCES space_teams(id) ON DELETE CASCADE,
+    PRIMARY KEY (invitation_id, team_id)
   );
   `,
 ];
@@ -533,6 +569,9 @@ export interface SpaceRow {
 /** `admin`: links repositories, chooses what is shown, invites. `member`: sees what is shown. */
 export type SpaceRole = 'admin' | 'member';
 
+/** Who sees an extension of a space: its administrators only, some of its teams too, or everyone in it. */
+export type SpaceAudience = 'admins' | 'teams' | 'everyone';
+
 export interface SpaceInvitationRow {
   id: number;
   space_id: number;
@@ -541,6 +580,8 @@ export interface SpaceInvitationRow {
   role: SpaceRole;
   /** Who it is for, in the words of the person who made it. */
   note: string | null;
+  /** GitHub login of the only person who can use it; null when whoever has the link can. */
+  login: string | null;
   created_by: number | null;
   created_at: string;
   expires_at: string;
@@ -558,8 +599,8 @@ export interface SpaceSourceRow {
   /** Null when the host does not say. */
   key_can_write: number | null;
   key_expires_at: string | null;
-  /** 1: the extensions found from now on are shown to the whole space at once. */
-  show_new: number;
+  /** Who sees at once the extensions found from now on (`teams`: those of `space_source_teams`). */
+  new_audience: SpaceAudience;
   /** Why the last reading failed (`SourceProblem`). */
   problem: string | null;
   truncated: number;
@@ -598,8 +639,8 @@ export interface SpaceExtensionRow {
   findings: string;
   scan_blocked: number;
   fingerprint: string;
-  /** 1: the members see it, unless the security scan blocks it. */
-  shown: number;
+  /** `teams`: those of `space_extension_teams`. Always `admins` when the security scan blocks it. */
+  audience: SpaceAudience;
   found_at: string;
   changed_at: string;
 }
