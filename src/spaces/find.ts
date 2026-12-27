@@ -50,6 +50,18 @@ const MAX_EXTENSIONS = 200;
 const MAX_FILES = 2000;
 const MAX_FILE_BYTES = 5 * 1024 * 1024;
 const MAX_BYTES = 50 * 1024 * 1024;
+/** What is read of one repository, a file kept in two extensions counting twice. */
+const MAX_READ_BYTES = 200 * 1024 * 1024;
+/** Lock files say what comes from elsewhere. Beyond, what they list is shown rather than hidden. */
+const MAX_LOCKS = 50;
+const MAX_LOCK_BYTES = 1024 * 1024;
+const MAX_UNREAD = 100;
+/** Remarks of the security check kept for one extension, the most serious first. */
+const MAX_FINDINGS = 100;
+/** Room of what describes one extension, then all those of a repository. */
+const MAX_DESCRIBED = 1024 * 1024;
+const MAX_ALL_DESCRIBED = 10 * 1024 * 1024;
+const SEVERITIES: Array<Finding['severity']> = ['critical', 'warning', 'info'];
 
 /** Folders filled by a package manager: what is in them belongs to someone else. */
 const INSTALLED = /(^|\/)(node_modules|apm_modules|vendor|\.git)\//;
@@ -64,6 +76,7 @@ export interface Candidate {
 }
 
 const inFolder = (folder: string, name: string): string => (folder ? `${folder}/${name}` : name);
+const folderOf = (p: string): string => (p.includes('/') ? p.slice(0, p.lastIndexOf('/')) : '');
 const depth = (folder: string): number => (folder ? folder.split('/').length : 0);
 
 /** Folders that may hold an extension, the outermost first and the packages before the lone skills. */
@@ -75,13 +88,10 @@ export function candidates(files: RepositoryFile[]): Candidate[] {
   };
   const paths = new Set(kept.map((f) => f.path));
   const folders = new Set<string>();
+  for (const p of paths) for (let f = folderOf(p); f && !folders.has(f); f = folderOf(f)) folders.add(f);
   for (const p of paths) {
-    const parts = p.split('/');
-    for (let i = 1; i < parts.length; i++) folders.add(parts.slice(0, i).join('/'));
-  }
-  for (const p of paths) {
-    const folder = p.includes('/') ? p.slice(0, p.lastIndexOf('/')) : '';
-    if (p.endsWith('.claude-plugin/plugin.json')) add(folder.split('/').slice(0, -1).join('/'), 'package', p);
+    const folder = folderOf(p);
+    if (p.endsWith('.claude-plugin/plugin.json')) add(folderOf(folder), 'package', p);
     // Without anything of its own, the manifest is the list of what a project uses.
     else if (
       path.posix.basename(p) === 'apm.yml' &&
@@ -91,14 +101,19 @@ export function candidates(files: RepositoryFile[]): Candidate[] {
     )
       add(folder, 'package', p);
   }
-  for (const p of paths)
-    if (path.posix.basename(p) === 'SKILL.md')
-      add(p.includes('/') ? p.slice(0, p.lastIndexOf('/')) : '', 'skill', p);
-  // Each file goes to every candidate above it.
-  for (const f of kept) {
-    const parts = f.path.split('/');
-    for (let i = 0; i < parts.length; i++) found.get(parts.slice(0, i).join('/'))?.files.push(f);
-  }
+  for (const p of paths) if (path.posix.basename(p) === 'SKILL.md') add(folderOf(p), 'skill', p);
+  // Each file goes to every candidate above it, up to one more than what can be read.
+  const above = new Map<string, Candidate[]>();
+  const candidatesAbove = (folder: string): Candidate[] => {
+    const before = above.get(folder);
+    if (before) return before;
+    const own = found.get(folder);
+    const all = [...(folder ? candidatesAbove(folderOf(folder)) : []), ...(own ? [own] : [])];
+    above.set(folder, all);
+    return all;
+  };
+  for (const f of kept)
+    for (const c of candidatesAbove(folderOf(f.path))) if (c.files.length <= MAX_FILES) c.files.push(f);
   return [...found.values()].sort(
     (a, b) =>
       Number(a.kind === 'skill') - Number(b.kind === 'skill') ||
@@ -109,6 +124,13 @@ export function candidates(files: RepositoryFile[]): Candidate[] {
   );
 }
 
+/** The files of a candidate that are read, unless there is too much in it. `sizes`: by object id. */
+export function readableFiles(c: Candidate, sizes: Map<string, number>): RepositoryFile[] | 'too-large' {
+  if (c.files.length > MAX_FILES) return 'too-large';
+  if (c.files.reduce((sum, f) => sum + sizes.get(f.oid)!, 0) > MAX_BYTES) return 'too-large';
+  return c.files.filter((f) => sizes.get(f.oid)! <= MAX_FILE_BYTES);
+}
+
 /** Finds the extensions of a repository, and reads them like the public catalog does. Runs nothing. */
 export async function findExtensions(
   repository: PrivateRepository,
@@ -116,35 +138,44 @@ export async function findExtensions(
   repositoryName: string,
   workDir: string,
 ): Promise<Findings> {
-  const locks = files.filter((f) => LOCK_FILES.test(f.path) && !INSTALLED.test(f.path));
+  const locks = files.filter((f) => LOCK_FILES.test(f.path) && !INSTALLED.test(f.path)).slice(0, MAX_LOCKS);
   const all = candidates(files);
-  const readable = all.filter((c) => c.files.length <= MAX_FILES).slice(0, 2 * MAX_EXTENSIONS);
-  const contents = await repository.read([...locks, ...readable.flatMap((c) => c.files)]);
-  const installed = installedFiles(locks, contents);
+  const looked = all.filter((c) => c.files.length <= MAX_FILES).slice(0, 2 * MAX_EXTENSIONS);
+  const sizes = await repository.sizes([...locks, ...looked.flatMap((c) => c.files)]);
+  const small = locks.filter((f) => sizes.get(f.oid)! <= MAX_LOCK_BYTES);
+  const installed = installedFiles(small, await repository.read(small));
 
   const out: Findings = { extensions: [], unread: [], truncated: false };
+  const cannotRead = (folder: string, reason: UnreadFolder['reason']): void => {
+    if (out.unread.length < MAX_UNREAD) out.unread.push({ folder, reason });
+  };
   /** Files that belong to an extension already found. */
   const taken = new Set<string>();
   const seen = new Set<string>();
+  let read = 0;
+  let described = 0;
   for (const c of all) {
     if (taken.has(c.marker) || installed.has(c.marker) || installed.has(c.folder)) continue;
-    if (c.files.length > MAX_FILES) {
-      out.unread.push({ folder: c.folder, reason: 'too-large' });
-      continue;
-    }
-    if (out.extensions.length >= MAX_EXTENSIONS || !c.files.every((f) => contents.has(f.oid))) {
+    if (c.files.length <= MAX_FILES && !c.files.every((f) => sizes.has(f.oid))) {
       out.truncated = true;
       break;
     }
-    if (c.files.reduce((sum, f) => sum + contents.get(f.oid)!.length, 0) > MAX_BYTES) {
-      out.unread.push({ folder: c.folder, reason: 'too-large' });
+    const wanted = readableFiles(c, sizes);
+    if (wanted === 'too-large') {
+      cannotRead(c.folder, 'too-large');
       continue;
     }
+    read += wanted.reduce((sum, f) => sum + sizes.get(f.oid)!, 0);
+    if (out.extensions.length >= MAX_EXTENSIONS || read > MAX_READ_BYTES) {
+      out.truncated = true;
+      break;
+    }
+    const contents = await repository.read(wanted);
     let extension: FoundExtension | undefined;
     try {
       extension = (await readCandidate(c, contents, repositoryName, workDir))?.extension;
     } catch {
-      out.unread.push({ folder: c.folder, reason: 'unreadable' });
+      cannotRead(c.folder, 'unreadable');
       continue;
     }
     // Nothing in it: the skills below, if there are any, are looked at on their own.
@@ -153,10 +184,24 @@ export async function findExtensions(
     // The same skill kept for several tools (.claude/skills, .cursor/skills…) is shown once.
     if (seen.has(extension.fingerprint)) continue;
     seen.add(extension.fingerprint);
+    const room = roomOf(extension);
+    if (room > MAX_DESCRIBED) {
+      cannotRead(c.folder, 'too-large');
+      continue;
+    }
+    described += room;
+    if (described > MAX_ALL_DESCRIBED) {
+      out.truncated = true;
+      break;
+    }
     out.extensions.push(extension);
   }
   return out;
 }
+
+/** Characters that describe an extension, once kept. */
+export const roomOf = (e: Pick<FoundExtension, 'summary' | 'files' | 'findings'>): number =>
+  JSON.stringify([e.summary, e.files, e.findings]).length;
 
 /** Files that `ahub` or `apm` wrote in this repository: copies of extensions that live elsewhere. */
 function installedFiles(locks: RepositoryFile[], contents: Map<string, Buffer>): Set<string> {
@@ -174,6 +219,9 @@ function installedFiles(locks: RepositoryFile[], contents: Map<string, Buffer>):
   return out;
 }
 
+const short = (text: string, max: number): string =>
+  text.length > max ? `${text.slice(0, max - 1)}…` : text;
+
 /** One file of an extension, with its content. */
 export interface ExtensionFile {
   path: string;
@@ -184,6 +232,7 @@ export interface ExtensionFile {
 /** Reads one folder: what describes its extension, and the files this was read from. */
 export async function readCandidate(
   c: Candidate,
+  /** Of the files to read, by object id: the others are left out. */
   contents: Map<string, Buffer>,
   repositoryName: string,
   workDir: string,
@@ -192,8 +241,8 @@ export async function readCandidate(
   try {
     const own = c.files.map((f) => ({ ...f, path: c.folder ? f.path.slice(c.folder.length + 1) : f.path }));
     for (const f of own) {
-      const bytes = contents.get(f.oid)!;
-      if (bytes.length > MAX_FILE_BYTES) continue;
+      const bytes = contents.get(f.oid);
+      if (!bytes) continue;
       const target = path.join(dir, ...f.path.split('/'));
       await mkdir(path.dirname(target), { recursive: true });
       await writeFile(target, bytes, { mode: f.executable ? 0o700 : 0o600 });
@@ -218,15 +267,15 @@ export async function readCandidate(
       .sort((a, b) => (a.path < b.path ? -1 : 1));
     const extension: FoundExtension = {
       folder: c.folder,
-      name,
-      description: description ?? null,
-      license: content.license ?? null,
-      version: content.version ?? null,
+      name: short(name, 200),
+      description: description === undefined ? null : short(description, 2000),
+      license: content.license === undefined ? null : short(content.license, 200),
+      version: content.version === undefined ? null : short(content.version, 100),
       tools: toolsFromSummary(summary),
       nativePlugin: content.layout === 'plugin',
       summary,
       files: files.map((f) => ({ path: f.path, size: f.bytes.length })),
-      findings,
+      findings: SEVERITIES.flatMap((s) => findings.filter((f) => f.severity === s)).slice(0, MAX_FINDINGS),
       blocked: hasBlocking(findings),
       fingerprint: contentFingerprint(content.sourceFiles),
     };

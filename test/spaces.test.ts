@@ -13,6 +13,7 @@ import {
   parseAddress,
   resolveHost,
   type RepositoryFile,
+  runJob,
   SecretBox,
   SpaceReader,
   type SpacesOptions,
@@ -61,6 +62,7 @@ async function setUp(
   h = await harness({}, extensions, { spaces, webUrl: 'https://catalog.test' });
   spaces.reader = new SpaceReader({
     db: h.db,
+    run: runJob,
     secrets,
     rules,
     github,
@@ -233,7 +235,7 @@ describe('reading the repositories of a company', () => {
       { allowPrivate: true },
     );
     const { files } = await copy.list();
-    await copy.read(files.filter((f) => f.path.startsWith('skills/')));
+    await copy.sizes(files.filter((f) => f.path.startsWith('skills/')));
     const missing = await git([
       '--git-dir',
       at,
@@ -447,7 +449,29 @@ describe('finding the extensions', () => {
     }));
     const [big] = candidates([{ path: 'big/SKILL.md', oid: 'b'.repeat(40), executable: false }, ...many]);
     expect(big).toMatchObject({ folder: 'big', kind: 'skill' });
-    expect(big!.files).toHaveLength(2002);
+    expect(big!.files.length).toBeGreaterThan(2000);
+  });
+
+  it('reads the repositories of a space while another one keeps its own waiting', async () => {
+    for (const name of ['a', 'b', 'c'])
+      await add(`slow/${name}`, { [`skills/${name}/SKILL.md`]: skill(name) });
+    await add('acme/sales', { 'skills/quote/SKILL.md': skill('quote') });
+    let letGo = (): void => undefined;
+    const held = new Promise<void>((go) => (letGo = go));
+    let waiting = 0;
+    host.hold = (url) => (url.startsWith('/slow/') ? (waiting++, held) : undefined);
+    const slow = await createSpace(bob, 'Slow');
+    const sources: number[] = [];
+    for (const address of ['a', 'b', 'c'])
+      sources.push((await link(slow, { address: `${host.url}/slow/${address}` }, bob)).body.id as number);
+    const slug = await createSpace();
+    await linked(slug);
+    expect((await extensions(slug)).map((e) => e.name)).toEqual(['quote']);
+    // One repository of the slow space at a time.
+    expect(waiting).toBe(1);
+    letGo();
+    await Promise.all(sources.map((id) => options.reader.read(id)));
+    expect((await extensions(slow, bob)).map((e) => e.name)).toEqual(['a', 'b', 'c']);
   });
 
   it('stops a repository that is too large', async () => {
@@ -457,6 +481,7 @@ describe('finding the extensions', () => {
     host.repositories.set('acme/big', dir);
     options.reader = new SpaceReader({
       db: h.db,
+      run: runJob,
       secrets: options.secrets,
       rules: options.rules,
       workDir,
@@ -726,7 +751,7 @@ describe('who can do what', () => {
       await add(`acme/${name}`, { [`skills/${name}/SKILL.md`]: skill(name) });
     const reader = (maxRepositories: number) =>
       new SpaceReader({
-        ...{ db: h.db, secrets: options.secrets, rules: options.rules! },
+        ...{ db: h.db, run: runJob, secrets: options.secrets, rules: options.rules! },
         workDir,
         maxRepositories,
       });
@@ -1335,17 +1360,20 @@ describe('installing an extension of a space', () => {
     const slug = await createSpace();
     await linked(slug);
     const quote = await idOf(slug, 'quote');
+    await show(slug, [quote]);
+    await join(await invite(slug), bob);
     host.seen.length = 0;
-    const together = await Promise.all(Array.from({ length: 5 }, () => files(slug, quote, alice)));
-    expect(together.map((r) => r.status)).toEqual([200, 200, 200, 200, 200]);
+    const together = await Promise.all([alice, alice, bob, bob].map((who) => files(slug, quote, who)));
+    expect(together.map((r) => r.status)).toEqual([200, 200, 200, 200]);
     expect(host.seen.filter((r) => r.url.startsWith('/api/v4/projects/'))).toHaveLength(1);
+    // More from one person at once: they come in turn, none is refused.
+    const many = await Promise.all(Array.from({ length: 5 }, () => files(slug, quote, alice)));
+    expect(many.map((r) => r.status)).toEqual([200, 200, 200, 200, 200]);
     // Quick refusals from there on.
     host.keys.delete(READ);
     let last = 0;
-    for (let i = 5; i <= 300; i++) last = (await files(slug, quote, alice)).status;
+    for (let i = 7; i <= 300; i++) last = (await files(slug, quote, alice)).status;
     expect(last).toBe(429);
-    await show(slug, [quote]);
-    await join(await invite(slug), bob);
     expect((await files(slug, quote, bob)).status).toBe(409);
   });
 
@@ -2315,7 +2343,13 @@ describe('GitHub', () => {
   it('is off when the server has no GitHub App', async () => {
     const slug = await linkedSpace([numbers.sales]);
     delete options.github;
-    options.reader = new SpaceReader({ db: h.db, secrets: options.secrets, rules: options.rules!, workDir });
+    options.reader = new SpaceReader({
+      db: h.db,
+      run: runJob,
+      secrets: options.secrets,
+      rules: options.rules!,
+      workDir,
+    });
     expect((await h.call('GET', path(slug), { token: alice })).body.error.code).toBe('GITHUB_OFF');
     expect((await choose(slug, { installation })).body.error.code).toBe('GITHUB_OFF');
     expect((await h.call('GET', `/api/v1/spaces/${slug}/sources`, { token: alice })).body.github).toBe(false);

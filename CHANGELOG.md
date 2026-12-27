@@ -22,6 +22,10 @@ This project follows [Semantic Versioning](https://semver.org/) and the
 
 ### Security
 
+- Private spaces: a repository is copied and read in a process of its own, with a limited memory, a limited time and none of the secrets of the server. A repository made for it could stop the whole server, or hold it up for hours. How much of a repository is read and kept is limited too: 300,000 files, 200 MB in the extensions, 200 extensions, 5,000 for a space.
+- Private spaces: the repositories are read in turns, one at a time for each space, so that a large company does not keep the others waiting. The files of an extension are sent piece by piece, to a few people at once and two times at most for each: they no longer pile up in the memory of the server.
+- The answers about an invitation to a private space are not kept by browsers and proxies, like the rest of the spaces.
+- Deployment: `init: true` for the server, which clears away the git processes stopped halfway.
 - zod 4: earlier versions can exhaust the memory while they check a large list. The rules of the API and of the MCP server are the same; the wording of the `VALIDATION` messages and of the MCP input errors changes a little.
 - Sign-in: ten attempts in fifteen minutes from one address and twenty for one account, then 429. A password is checked without holding up the other requests, and an unknown account takes as long as a wrong password. Expired sessions are erased.
 - A request larger than 32 KB without an account, or 256 KB with one, is refused (413 `BODY_TOO_LARGE`): checking a long list held up the whole server.

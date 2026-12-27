@@ -40,6 +40,7 @@ import {
   type SourceAddress,
   sourceUrl,
 } from './hosts.js';
+import { Lane } from './lane.js';
 import type { NetworkRules } from './network.js';
 import {
   type AcceptedPackage,
@@ -49,6 +50,7 @@ import {
 } from './public-catalog.js';
 import { keyPurpose, type NotDelivered, saveKeyInfo, type SpaceReader } from './reader.js';
 import type { SecretBox } from './secrets.js';
+import { sendFiles } from './send.js';
 
 export interface SpacesOptions {
   /** Who can create a space. People invited to one always see it. */
@@ -282,6 +284,8 @@ export function mountSpaces(
   const checks = new RateLimiter(30, 60 * 60 * 1000);
   // Each installation makes it read a repository.
   const installs = new RateLimiter(300, 60 * 60 * 1000);
+  // The files wait in memory until they are sent: a few at a time, two for the same person.
+  const sending = new Lane(24, 2);
 
   const enabled = (): SpacesOptions => {
     if (!spaces) throw new HttpError(404, 'SPACES_OFF', 'this server has no private spaces');
@@ -503,10 +507,11 @@ export function mountSpaces(
   };
 
   // Nothing of a space is kept by a browser or a proxy.
-  app.use('/api/v1/spaces/*', async (c, next) => {
-    await next();
-    c.header('cache-control', 'private, no-store');
-  });
+  for (const paths of ['/api/v1/spaces/*', '/api/v1/space-invitations/*'])
+    app.use(paths, async (c, next) => {
+      await next();
+      c.header('cache-control', 'private, no-store');
+    });
 
   // --- Spaces ----------------------------------------------------------------
 
@@ -781,36 +786,39 @@ export function mountSpaces(
       const params = c.req.valid('param');
       const { e, role } = extensionOf(c, params.slug, params.id);
       if (e.scan_blocked === 1) throw NOT_DELIVERED.blocked();
-      if (!installs.take(`user:${currentUser(c).id}`))
+      const { space, user } = spaceOf(c, params.slug);
+      if (!installs.take(`user:${user.id}`))
         throw new HttpError(429, 'RATE_LIMITED', 'too many installations; try again in an hour');
-      const given = await enabled()
-        .reader.deliver(e.id)
-        .catch((error: unknown) => unavailable(error, role));
-      if (typeof given === 'string') throw NOT_DELIVERED[given]();
-      // The rights here may have changed while the repository was being read, and so may the extension.
-      const now = extensionOf(c, params.slug, params.id).e;
-      if (now.scan_blocked === 1) throw NOT_DELIVERED.blocked();
-      if (now.fingerprint !== given.fingerprint)
-        throw new HttpError(409, 'EXTENSION_CHANGED', 'this extension has just changed; try again');
-      audit(c, `space.extension.${c.req.valid('query').purpose}`, 'success', params.slug, {
-        extension: e.id,
-        commit: given.commit,
-      });
-      return c.json(
-        {
+      const over = await sending.enter(user.id);
+      try {
+        const given = await enabled()
+          .reader.deliver(e.id, space.id)
+          .catch((error: unknown) => unavailable(error, role));
+        if (typeof given === 'string') throw NOT_DELIVERED[given]();
+        // The rights here may have changed while the repository was being read, and so may the extension.
+        const now = extensionOf(c, params.slug, params.id).e;
+        if (now.scan_blocked === 1) throw NOT_DELIVERED.blocked();
+        if (now.fingerprint !== given.fingerprint)
+          throw new HttpError(409, 'EXTENSION_CHANGED', 'this extension has just changed; try again');
+        audit(c, `space.extension.${c.req.valid('query').purpose}`, 'success', params.slug, {
+          extension: e.id,
+          commit: given.commit,
+        });
+        const head = {
           name: now.name,
           folderName: (now.folder || now.repository_path).split('/').at(-1)!,
           version: now.version,
           commit: given.commit,
           fingerprint: given.fingerprint,
-          files: given.files.map((f) => ({
-            path: f.path,
-            executable: f.executable,
-            content: f.bytes.toString('base64'),
-          })),
-        },
-        200,
-      );
+        } satisfies Omit<z.infer<typeof DeliverySchema>, 'files'>;
+        // Written by hand, piece by piece: `DeliverySchema` describes it.
+        return c.body(sendFiles(head, given.files, over), 200, {
+          'content-type': 'application/json',
+        }) as never;
+      } catch (error) {
+        over();
+        throw error;
+      }
     },
   );
 

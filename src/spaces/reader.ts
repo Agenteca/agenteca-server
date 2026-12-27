@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, readdir, rm } from 'node:fs/promises';
 import path from 'node:path';
 import type { Db, SpaceExtensionRow, SpaceRepositoryRow, SpaceSourceRow } from '../db.js';
 import { SourceError, type SourceProblem } from './errors.js';
-import { candidates, type ExtensionFile, type Findings, findExtensions, readCandidate } from './find.js';
+import { type ExtensionFile, type Findings, roomOf } from './find.js';
 import { type CopyLimits, PrivateRepository } from './git.js';
 import { type GitHubApp, type GitHubListing, readLink } from './github-app.js';
 import {
@@ -12,12 +12,16 @@ import {
   type Listing,
   listRepositories,
 } from './hosts.js';
+import type { Job, JobDone, JobRunner } from './job.js';
+import { Lane } from './lane.js';
 import type { NetworkRules } from './network.js';
 import type { SecretBox } from './secrets.js';
 
 export interface SpaceReaderOptions {
   db: Db;
   secrets: SecretBox;
+  /** `runApart` in a server: what a repository contains must not be able to stop it. */
+  run: JobRunner;
   /** Folder of the temporary copies: each one is erased as soon as its repository has been read. */
   workDir: string;
   rules?: NetworkRules;
@@ -32,31 +36,13 @@ export interface SpaceReaderOptions {
 /** To be raised when the reading finds more, or otherwise, in the same files. */
 const READER = 1;
 const COPY = 'space-';
-/** Sources read at the same time. */
-const MAX_READINGS = 2;
-/** Extensions prepared at the same time for the people who install them. */
-const MAX_DELIVERIES = 4;
-/** Room that the files of one extension can take, to be sent whole. */
-const MAX_DELIVERY_BYTES = 20 * 1024 * 1024;
-
-/** Lets a few tasks run at the same time; the others wait for their turn. */
-class Lane {
-  private readonly waiting: Array<() => void> = [];
-  private running = 0;
-  constructor(private readonly size: number) {}
-
-  async run<T>(task: () => Promise<T>): Promise<T> {
-    if (this.running >= this.size) await new Promise<void>((go) => this.waiting.push(go));
-    else this.running++;
-    try {
-      return await task();
-    } finally {
-      const next = this.waiting.shift();
-      if (next) next();
-      else this.running--;
-    }
-  }
-}
+/** Repositories read at the same time, then those of one space. */
+const READINGS = [2, 1] as const;
+/** Extensions prepared at the same time for the people who install them, then those of one space. */
+const DELIVERIES = [4, 2] as const;
+/** What a space can hold in all its repositories: its lists are read whole. */
+const MAX_EXTENSIONS = 5000;
+const MAX_DESCRIBED = 50 * 1024 * 1024;
 
 /** What someone installs: the files of an extension, as its repository has them at that moment. */
 export interface Delivery {
@@ -84,8 +70,8 @@ export const keyPurpose = (s: Pick<SpaceSourceRow, 'space_id' | 'kind' | 'base'>
 export class SpaceReader {
   private readonly readings = new Map<number, Promise<void>>();
   private readonly deliveries = new Map<number, Promise<Delivery | NotDelivered>>();
-  private readonly reading = new Lane(MAX_READINGS);
-  private readonly delivering = new Lane(MAX_DELIVERIES);
+  private readonly reading = new Lane(...READINGS);
+  private readonly delivering = new Lane(...DELIVERIES);
 
   constructor(private readonly o: SpaceReaderOptions) {}
 
@@ -104,8 +90,7 @@ export class SpaceReader {
   read(sourceId: number): Promise<void> {
     const before = this.readings.get(sourceId);
     if (before) return before;
-    const reading = this.reading
-      .run(() => this.readSource(sourceId))
+    const reading = this.readSource(sourceId)
       .catch((e: unknown) => {
         this.o.log?.(
           JSON.stringify({ spaceReadingError: { source: sourceId, message: (e as Error).message } }),
@@ -136,11 +121,11 @@ export class SpaceReader {
    * security check has gone through and the space shows. People who ask at the same time share one reading.
    * Whether someone may have the extension is for the caller to say, before and after.
    */
-  deliver(extensionId: number): Promise<Delivery | NotDelivered> {
+  deliver(extensionId: number, spaceId: number): Promise<Delivery | NotDelivered> {
     const before = this.deliveries.get(extensionId);
     if (before) return before;
     const delivery = this.delivering
-      .run(() => this.fetchExtension(extensionId))
+      .run(spaceId, () => this.fetchExtension(extensionId))
       .finally(() => this.deliveries.delete(extensionId));
     this.deliveries.set(extensionId, delivery);
     return delivery;
@@ -150,9 +135,9 @@ export class SpaceReader {
     const { db } = this.o;
     const known = db
       .prepare(
-        'SELECT r.* FROM space_repositories r JOIN space_extensions e ON e.repository_id = r.id WHERE e.id = ?',
+        'SELECT r.*, e.folder FROM space_repositories r JOIN space_extensions e ON e.repository_id = r.id WHERE e.id = ?',
       )
-      .get(extensionId) as SpaceRepositoryRow | undefined;
+      .get(extensionId) as (SpaceRepositoryRow & { folder: string }) | undefined;
     const source = known && this.source(known.source_id);
     if (!known || !source) return 'gone';
     const key = this.o.secrets.open(source.sealed_key, keyPurpose(source));
@@ -178,26 +163,26 @@ export class SpaceReader {
       if (e instanceof SourceError && !PASSING.has(e.code)) void this.read(source.id);
       throw e;
     }
-    return this.withCopy(source, repository, key, async (git, work) => {
-      const { commit, files } = await git.list();
-      const name = path.posix.basename(known.path);
-      // Something has changed there since the last reading: it goes through the security check first.
-      if (commit !== known.commit_sha || known.reader !== READER || known.problem)
-        this.save(source, repository, { commit, found: await findExtensions(git, files, name, work) });
-      if (!this.isCurrent(source))
-        throw new SourceError('SOURCE_NOT_FOUND', 'this repository is no longer linked');
-      const e = db.prepare('SELECT * FROM space_extensions WHERE id = ?').get(extensionId) as
-        SpaceExtensionRow | undefined;
-      const folder = e && candidates(files).find((c) => c.folder === e.folder);
-      if (!folder) return 'gone';
-      if (e.scan_blocked === 1) return 'blocked';
-      const read = await readCandidate(folder, await git.read(folder.files), name, work);
-      if (read?.extension.fingerprint !== e.fingerprint)
-        throw new SourceError('REPOSITORY_UNREADABLE', 'the repository changed while it was being read');
-      if (read.extension.blocked) return 'blocked';
-      if (read.files.reduce((sum, f) => sum + f.bytes.length, 0) > MAX_DELIVERY_BYTES) return 'too-large';
-      return { commit, fingerprint: e.fingerprint, files: read.files };
-    });
+    const wanted = {
+      known: known.reader === READER && !known.problem ? known.commit_sha : null,
+      folder: known.folder,
+    };
+    const { commit, found, extension } = await this.withCopy(source, repository, key, (_git, job) =>
+      this.o.run({ ...job, ...wanted }),
+    );
+    if (found) this.save(source, repository, { commit, found });
+    if (!this.isCurrent(source))
+      throw new SourceError('SOURCE_NOT_FOUND', 'this repository is no longer linked');
+    const e = db
+      .prepare('SELECT scan_blocked, fingerprint FROM space_extensions WHERE id = ?')
+      .get(extensionId) as Pick<SpaceExtensionRow, 'scan_blocked' | 'fingerprint'> | undefined;
+    if (!e || !extension || extension === 'gone') return 'gone';
+    if (e.scan_blocked === 1) return 'blocked';
+    if (extension === 'too-large') return extension;
+    if (extension.fingerprint !== e.fingerprint)
+      throw new SourceError('REPOSITORY_UNREADABLE', 'the repository changed while it was being read');
+    if (extension.blocked) return 'blocked';
+    return { commit, fingerprint: e.fingerprint, files: extension.files };
   }
 
   private source(id: number): SpaceSourceRow | undefined {
@@ -205,14 +190,47 @@ export class SpaceReader {
       SpaceSourceRow | undefined;
   }
 
+  /** One turn to list its repositories, then one for each: the other spaces read theirs in between. */
   private async readSource(id: number): Promise<void> {
     const { db } = this.o;
+    const space = this.source(id)?.space_id;
+    if (space === undefined) return;
+    const listed = await this.reading.run(space, () => this.listSource(id));
+    if (!listed) return;
+    const { source, key, repositories, truncated } = listed;
+    const known = db.prepare('SELECT * FROM space_repositories WHERE source_id = ? AND path = ?');
+    for (const repository of repositories)
+      await this.reading.run(space, async () => {
+        // Unlinked meanwhile, or given another key: this reading no longer has a reason to be.
+        if (!this.isCurrent(source)) return;
+        const before = known.get(id, repository.path) as SpaceRepositoryRow | undefined;
+        await this.readRepository(source, repository, before, key);
+      });
+    if (!this.isCurrent(source)) return;
+    db.prepare('UPDATE space_sources SET problem = NULL, truncated = ?, read_at = ? WHERE id = ?').run(
+      truncated ? 1 : 0,
+      new Date().toISOString(),
+      id,
+    );
+  }
+
+  /** The repositories of a source to read now, once those that are gone are erased. */
+  private async listSource(
+    id: number,
+  ): Promise<
+    { source: SpaceSourceRow; key: string; repositories: HostRepository[]; truncated: boolean } | undefined
+  > {
+    const { db } = this.o;
     const source = this.source(id);
-    if (!source) return;
-    const failed = (problem: SourceProblem): void =>
-      void db
-        .prepare('UPDATE space_sources SET problem = ?, read_at = ? WHERE id = ?')
-        .run(problem, new Date().toISOString(), id);
+    if (!source) return undefined;
+    const failed = (problem: SourceProblem): undefined => {
+      db.prepare('UPDATE space_sources SET problem = ?, read_at = ? WHERE id = ?').run(
+        problem,
+        new Date().toISOString(),
+        id,
+      );
+      return undefined;
+    };
     const key = this.o.secrets.open(source.sealed_key, keyPurpose(source));
     if (key === undefined) return failed('KEY_LOST');
     if (!this.isStillManaged(source)) return failed('PERSON_LOST');
@@ -221,12 +239,12 @@ export class SpaceReader {
       listing = await this.list(source, key);
     } catch (e) {
       const problem = problemOf(e);
-      if (!this.isCurrent(source)) return;
+      if (!this.isCurrent(source)) return undefined;
       if (WITHDRAWN.has(problem)) this.erase(source);
       return failed(problem);
     }
     // Unlinked, or linked again by someone else, while the host was answering.
-    if (!this.isCurrent(source)) return;
+    if (!this.isCurrent(source)) return undefined;
     saveKeyInfo(db, id, listing.key);
     if (listing.person)
       db.prepare('UPDATE space_sources SET github_login = ? WHERE id = ?').run(listing.person.login, id);
@@ -260,18 +278,7 @@ export class SpaceReader {
       else if (found === 'gone') this.erase(source, r);
     }
     if (paths.size === 0 && refused.size > 0) return failed('PERSON_LOST');
-    for (const repository of listing.repositories) {
-      // Unlinked meanwhile, or given another key: this reading no longer has a reason to be.
-      if (!this.isCurrent(source)) return;
-      const before = known.find((r) => r.path === repository.path);
-      await this.readRepository(source, repository, before, key);
-    }
-    if (!this.isCurrent(source)) return;
-    db.prepare('UPDATE space_sources SET problem = NULL, truncated = ?, read_at = ? WHERE id = ?').run(
-      listing.truncated ? 1 : 0,
-      new Date().toISOString(),
-      id,
-    );
+    return { source, key, repositories: listing.repositories, truncated: listing.truncated };
   }
 
   /**
@@ -411,18 +418,18 @@ export class SpaceReader {
     key: string,
   ): Promise<void> {
     try {
-      await this.withCopy(source, repository, key, async (git, work) => {
-        const head = await git.head();
-        const same = before && head === before.commit_sha && before.reader === READER && !before.problem;
-        let found: Findings = { extensions: [], unread: [], truncated: false };
-        let commit: string | null = head ?? null;
-        if (head && !same) {
-          const list = await git.list();
-          commit = list.commit;
-          found = await findExtensions(git, list.files, path.posix.basename(repository.path), work);
-        }
-        this.save(source, repository, { commit, ...(same ? {} : { found }) });
-      });
+      const result = await this.withCopy(
+        source,
+        repository,
+        key,
+        async (git, job): Promise<Partial<JobDone>> => {
+          const head = await git.head();
+          if (!head) return { found: { extensions: [], unread: [], truncated: false } };
+          const same = before?.commit_sha === head && before.reader === READER && !before.problem;
+          return same ? {} : this.o.run({ ...job, known: null });
+        },
+      );
+      this.save(source, repository, result);
     } catch (e) {
       // What was found before stays: a passing failure does not empty the space.
       this.save(source, repository, { problem: problemOf(e) });
@@ -434,20 +441,24 @@ export class SpaceReader {
     source: SpaceSourceRow,
     repository: HostRepository,
     key: string,
-    read: (git: PrivateRepository, work: string) => Promise<T>,
+    read: (git: PrivateRepository, job: Omit<Job, 'known'>) => Promise<T>,
   ): Promise<T> {
     await mkdir(this.o.workDir, { recursive: true });
     const work = await mkdtemp(path.join(this.o.workDir, COPY));
     try {
       const dir = path.join(work, 'git');
       await mkdir(dir);
+      const { rules, limits } = this.o;
       const authorization = await this.authorization(source, key, repository);
-      return await read(
-        await PrivateRepository.open(repository.cloneUrl, authorization, dir, this.o.rules, this.o.limits),
-        work,
-      );
+      const { cloneUrl, path: name } = repository;
+      return await read(await PrivateRepository.open(cloneUrl, authorization, dir, rules, limits), {
+        ...{ cloneUrl, authorization, name: path.posix.basename(name), work },
+        ...(rules ? { rules } : {}),
+        ...(limits ? { limits } : {}),
+      });
     } finally {
-      await rm(work, { recursive: true, force: true });
+      // A program that has just been stopped can still be closing a file there.
+      await rm(work, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
     }
   }
 
@@ -468,10 +479,31 @@ export class SpaceReader {
     return audience === 'teams' && teams('extension', id) !== teams('source', source.id);
   }
 
+  /** The extensions of a repository for which its space has room, with those of the others. */
+  private whatFits(found: Findings, spaceId: number, repositoryId: number): Findings {
+    const held = this.o.db
+      .prepare(
+        `SELECT COUNT(*) AS n,
+           COALESCE(SUM(OCTET_LENGTH(e.summary) + OCTET_LENGTH(e.files) + OCTET_LENGTH(e.findings)), 0) AS size
+         FROM space_extensions e JOIN space_repositories r ON r.id = e.repository_id
+           JOIN space_sources s ON s.id = r.source_id WHERE s.space_id = ? AND r.id <> ?`,
+      )
+      .get(spaceId, repositoryId) as { n: number; size: number };
+    const extensions: Findings['extensions'] = [];
+    for (const e of found.extensions) {
+      held.n++;
+      held.size += roomOf(e);
+      if (held.n > MAX_EXTENSIONS || held.size > MAX_DESCRIBED)
+        return { ...found, extensions, truncated: true };
+      extensions.push(e);
+    }
+    return found;
+  }
+
   private save(
     before: SpaceSourceRow,
     repository: HostRepository,
-    result: { commit?: string | null; found?: Findings; problem?: SourceProblem },
+    result: { commit?: string; found?: Findings; problem?: SourceProblem },
   ): void {
     const { db } = this.o;
     const now = new Date().toISOString();
@@ -493,8 +525,8 @@ export class SpaceReader {
           problem: result.problem ?? null,
           now,
         }) as { id: number };
-      const { found } = result;
-      if (!found) return;
+      if (!result.found) return;
+      const found = this.whatFits(result.found, source.space_id, id);
       db.prepare(
         'UPDATE space_repositories SET commit_sha = ?, reader = ?, unread = ?, truncated = ? WHERE id = ?',
       ).run(result.commit ?? null, READER, JSON.stringify(found.unread), found.truncated ? 1 : 0, id);

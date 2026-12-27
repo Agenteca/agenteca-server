@@ -15,6 +15,7 @@ import {
   GitHubApp,
   type NetworkRules,
   type SpacesOptions,
+  runApart,
   SecretBox,
   SpaceReader,
   startSpaceLoop,
@@ -156,6 +157,7 @@ async function privateSpaces(db: Db, dataDir: string): Promise<SpacesOptions | u
   const reader = new SpaceReader({
     db,
     secrets,
+    run: (job) => runApart(job),
     rules,
     ...(github ? { github } : {}),
     workDir: path.join(dataDir, 'spaces'),

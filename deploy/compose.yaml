@@ -44,6 +44,8 @@ services:
   server:
     image: ghcr.io/agenteca/agenteca-server:${AGENTECA_VERSION:-latest}
     restart: unless-stopped
+    # Clears away the git processes stopped halfway: the server alone would let them pile up.
+    init: true
     logging: *logging
     security_opt: ['no-new-privileges:true']
     cap_drop: [ALL]
