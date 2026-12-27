@@ -5588,12 +5588,17 @@
                     "spaces": {
                       "type": "boolean",
                       "description": "This server has private spaces for companies."
+                    },
+                    "spacesOpen": {
+                      "type": "boolean",
+                      "description": "Anyone signed in can create a private space: the site then presents them to everyone."
                     }
                   },
                   "required": [
                     "github",
                     "password",
-                    "spaces"
+                    "spaces",
+                    "spacesOpen"
                   ]
                 }
               }

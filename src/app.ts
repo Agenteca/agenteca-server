@@ -2710,6 +2710,10 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
               .nullable(),
             password: z.boolean(),
             spaces: z.boolean().openapi({ description: 'This server has private spaces for companies.' }),
+            spacesOpen: z.boolean().openapi({
+              description:
+                'Anyone signed in can create a private space: the site then presents them to everyone.',
+            }),
           }),
           'Sign-in methods',
         ),
@@ -2728,6 +2732,7 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
             : null,
           password: true,
           spaces: options.spaces !== undefined,
+          spacesOpen: options.spaces?.creation === 'everyone',
         },
         200,
       ),
