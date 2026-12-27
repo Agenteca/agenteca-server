@@ -2,7 +2,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { readdir, readFile, stat, symlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { git } from '@agenteca/core';
-import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   candidates,
   defaultExtensions,
@@ -1078,6 +1078,436 @@ describe('teams', () => {
   });
 });
 
+/** What `ahub` asks to install an extension. */
+const files = (slug: string, id: number, token?: string) =>
+  h.call('GET', `/api/v1/spaces/${slug}/extensions/${id}/files`, token ? { token } : {});
+const contents = (r: { body: any }): Record<string, string> =>
+  Object.fromEntries(
+    (r.body.files as any[]).map((f) => [f.path, Buffer.from(f.content, 'base64').toString('utf8')]),
+  );
+const idOf = async (slug: string, name: string): Promise<number> =>
+  (await extensions(slug)).find((e) => e.name === name)!.id as number;
+/** Git copies asked to the host since then. */
+const copies = (): number => host.seen.filter((r) => r.url.includes('git-upload-pack')).length;
+
+describe('installing an extension of a space', () => {
+  const LOGO = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0, 255, 254, 10]);
+  let sales: string;
+  beforeEach(async () => {
+    sales = await add('acme/sales', {
+      'skills/quote/SKILL.md': skill('quote'),
+      'skills/quote/scripts/total.sh': '#!/bin/sh\necho 1\n',
+      'skills/quote/notes.md': 'Été – 夏\n',
+      'skills/margin/SKILL.md': skill('margin'),
+      'README.md': 'Nothing to do with the skill.\n',
+    });
+    await writeFile(path.join(sales, 'skills/quote/logo.png'), LOGO);
+    await git(['-C', sales, 'add', '.']);
+    await git(['-C', sales, 'update-index', '--chmod=+x', 'skills/quote/scripts/total.sh']);
+    await git(['-C', sales, '-c', 'user.name=a', '-c', 'user.email=a@a', 'commit', '-qm', 'logo']);
+    // As the repository says it, whatever the machine.
+    await git(['-C', sales, 'checkout', '-q', '--', '.']);
+  });
+
+  it('gives its files as they are in the repository, from every host, and keeps none of them', async () => {
+    host.keys.set('bitbucket-reading', { scopes: ['repository', 'project'] });
+    const from: Array<[string, Record<string, unknown>]> = [
+      ['GitLab, a group', {}],
+      ['GitLab, a repository', { address: `${host.url}/acme/sales` }],
+      ['Bitbucket', { kind: 'bitbucket', key: 'bitbucket-reading' }],
+      [
+        'Bitbucket, a repository',
+        { kind: 'bitbucket', address: `${host.url}/acme/sales`, key: 'bitbucket-reading' },
+      ],
+      [
+        'Bitbucket server',
+        { kind: 'bitbucket-server', address: `${host.url}/projects/ACME`, key: 'bitbucket-reading' },
+      ],
+    ];
+    const slug = await createSpace();
+    const head = (await git(['-C', sales, 'rev-parse', 'HEAD'])).trim();
+    for (const [where, body] of from) {
+      const source = await linked(slug, body);
+      const id = await idOf(slug, 'quote');
+      const r = await files(slug, id, alice);
+      expect([where, r.status]).toEqual([where, 200]);
+      expect(r.body).toMatchObject({ name: 'quote', folderName: 'quote', version: null, commit: head });
+      expect(contents(r)).toMatchObject({
+        'SKILL.md': skill('quote'),
+        'notes.md': 'Été – 夏\n',
+        'scripts/total.sh': '#!/bin/sh\necho 1\n',
+      });
+      const given = Object.fromEntries(r.body.files.map((f: any) => [f.path, f]));
+      expect(Object.keys(given).sort()).toEqual(['SKILL.md', 'logo.png', 'notes.md', 'scripts/total.sh']);
+      expect(Buffer.from(given['logo.png'].content, 'base64').equals(LOGO)).toBe(true);
+      expect([given['scripts/total.sh'].executable, given['notes.md'].executable]).toEqual([true, false]);
+      const hash = createHash('sha256');
+      for (const f of r.body.files) {
+        const bytes = Buffer.from(f.content, 'base64');
+        hash.update(`${f.path}\0${bytes.length}\0`).update(bytes);
+      }
+      expect(r.body.fingerprint).toBe(hash.digest('hex'));
+      expect((await extensions(slug)).find((e) => e.id === id).fingerprint).toBe(r.body.fingerprint);
+      await h.call('DELETE', `/api/v1/spaces/${slug}/sources/${source}`, { token: alice });
+    }
+    expect(await readdir(workDir)).toEqual([]);
+    const tables = h.db
+      .prepare("SELECT name FROM sqlite_master WHERE type = 'table'")
+      .pluck()
+      .all() as string[];
+    expect(JSON.stringify(tables.map((n) => h.db.prepare(`SELECT * FROM "${n}"`).all()))).not.toContain(
+      'secret recipe',
+    );
+    expect(audits.filter((a) => a.includes('space.extension.install'))).toHaveLength(from.length);
+    // To look at it first: the same rights, and the journal tells the two apart.
+    await linked(slug);
+    const path = `/api/v1/spaces/${slug}/extensions/${await idOf(slug, 'quote')}/files`;
+    expect((await h.call('GET', `${path}?purpose=read`, { token: alice })).status).toBe(200);
+    expect((await h.call('GET', `${path}?purpose=other`, { token: alice })).status).toBe(400);
+    expect(audits.filter((a) => a.includes('space.extension.install'))).toHaveLength(from.length);
+    expect(audits.filter((a) => a.includes('space.extension.read'))).toHaveLength(1);
+  });
+
+  it('is for those who see it, and for nobody else', async () => {
+    const slug = await createSpace();
+    await linked(slug);
+    const [quote, margin] = [await idOf(slug, 'quote'), await idOf(slug, 'margin')];
+    await join(await invite(slug), bob);
+    const support = await team(slug, 'Support', [ids.bob]);
+    await show(slug, [quote], { who: 'teams', teams: [support] });
+    const theirs = await createSpace(carol, 'Other');
+    host.seen.length = 0;
+    for (const [where, id, token, status] of [
+      [slug, margin, bob, 404],
+      [slug, quote, carol, 404],
+      [slug, quote, admin, 404],
+      [slug, quote, undefined, 401],
+      [theirs, quote, carol, 404],
+      [slug, 999999, alice, 404],
+    ] as const)
+      expect([id, (await files(where, id, token)).status]).toEqual([id, status]);
+    // Nothing was even asked to the host.
+    expect(host.seen).toEqual([]);
+    expect((await files(slug, quote, bob)).status).toBe(200);
+    // A script reads with the rights of its person.
+    const script = issueToken(h.db, ids.bob, 'api', 'ci').token;
+    expect((await files(slug, quote, script)).status).toBe(200);
+    expect((await files(slug, margin, script)).status).toBe(404);
+
+    // Taken out of the team, then of the space, while the repository is being read.
+    const during = async (what: () => Promise<{ status: number }>): Promise<number> => {
+      let done: Promise<{ status: number }> | undefined;
+      host.hold = async (url) => {
+        if (url.includes('git-upload-pack')) await (done ??= what());
+      };
+      const { status } = await files(slug, quote, bob);
+      host.hold = undefined;
+      expect((await done)?.status).toBe(200);
+      return status;
+    };
+    const change = (body: unknown) => () =>
+      h.call('PATCH', `/api/v1/spaces/${slug}/teams/${support}`, { token: alice, body });
+    expect(await during(change({ remove: [ids.bob] }))).toBe(404);
+    await change({ add: [ids.bob] })();
+    expect(await during(() => show(slug, [quote], ADMINS))).toBe(404);
+    await show(slug, [quote]);
+    expect(
+      await during(() => h.call('DELETE', `/api/v1/spaces/${slug}/members/${ids.bob}`, { token: alice })),
+    ).toBe(404);
+  });
+
+  it('is named by itself, unless another one that the person sees has the same name', async () => {
+    await add('acme/other', {
+      'skills/quote/SKILL.md': skill('quote'),
+      'odd/.claude-plugin/plugin.json': JSON.stringify({ name: 'two words', description: 'Odd.' }),
+      'odd/skills/odd/SKILL.md': skill('odd'),
+    });
+    const slug = await createSpace();
+    await linked(slug);
+    await join(await invite(slug), bob);
+    const all = await extensions(slug);
+    const [first, second] = all.filter((e) => e.name === 'quote');
+    await show(slug, [first.id, all.find((e) => e.name === 'two words').id]);
+    const references = async (token: string): Promise<Record<string, string>> => {
+      const items = await extensions(slug, token);
+      for (const e of items) {
+        const page = await h.call('GET', `/api/v1/spaces/${slug}/extensions/${e.id}`, { token });
+        expect(page.body.reference).toBe(e.reference);
+      }
+      return Object.fromEntries(items.map((e) => [`${e.name} ${e.id}`, e.reference]));
+    };
+    const odd = all.find((e) => e.name === 'two words').id;
+    // Bob is not told that there is another one.
+    expect(await references(bob)).toEqual({
+      [`quote ${first.id}`]: `quote@${slug}`,
+      [`two words ${odd}`]: `space:${slug}/${odd}`,
+    });
+    expect(await references(alice)).toMatchObject({
+      [`quote ${first.id}`]: `space:${slug}/${first.id}`,
+      [`quote ${second.id}`]: `space:${slug}/${second.id}`,
+    });
+  });
+
+  it('gives what the security check has just gone through, never something newer', async () => {
+    const slug = await createSpace();
+    await linked(slug, { newAudience: EVERYONE });
+    await join(await invite(slug), bob);
+    const quote = await idOf(slug, 'quote');
+    const before = (await files(slug, quote, bob)).body.fingerprint;
+
+    // The repository has changed since the last reading: the new version is checked, then given.
+    await commit(sales, { 'skills/quote/SKILL.md': skill('quote', 'Better quotes.') });
+    const newer = await files(slug, quote, bob);
+    expect(newer.body.fingerprint).not.toBe(before);
+    expect(contents(newer)['SKILL.md']).toContain('Better quotes.');
+    expect((await extensions(slug, bob)).find((e) => e.id === quote).description).toBe('Better quotes.');
+
+    // And a version that the check blocks is given to nobody, then taken back from those who saw it.
+    await commit(sales, { 'skills/quote/SKILL.md': `${skill('quote')}\nSee\u202e this\u2066 hidden.\n` });
+    const trapped = await files(slug, quote, bob);
+    expect([trapped.status, trapped.body.error.code]).toEqual([409, 'EXTENSION_BLOCKED']);
+    expect(trapped.body.files).toBeUndefined();
+    expect(await names(slug, bob)).toEqual(['margin']);
+    expect((await files(slug, quote, bob)).status).toBe(404);
+    host.seen.length = 0;
+    expect((await files(slug, quote, alice)).body.error.code).toBe('EXTENSION_BLOCKED');
+    expect(host.seen).toEqual([]);
+
+    // Gone from the repository.
+    const margin = await idOf(slug, 'margin');
+    await git(['-C', sales, 'rm', '-rq', 'skills/margin']);
+    await commit(sales, { 'README.md': 'No more margin.\n' });
+    expect((await files(slug, margin, bob)).status).toBe(404);
+    expect(await names(slug, bob)).toEqual([]);
+    expect(await readdir(workDir)).toEqual([]);
+  });
+
+  it('asks the host again each time whether the space may still read', async () => {
+    const slug = await createSpace();
+    const source = await linked(slug, { newAudience: EVERYONE });
+    await join(await invite(slug), bob);
+    const quote = await idOf(slug, 'quote');
+    const refusal = async (token: string) => {
+      const r = await files(slug, quote, token);
+      expect([r.status, r.body.error.code]).toEqual([409, 'EXTENSION_UNAVAILABLE']);
+      return r.body.error.message as string;
+    };
+    host.seen.length = 0;
+    host.keys.set(READ, { scopes: ['read_api', 'read_repository', 'api'] });
+    expect(await refusal(alice)).toContain('KEY_CAN_WRITE');
+    host.keys.delete(READ);
+    expect(await refusal(alice)).toContain('KEY_REFUSED');
+    // A member cannot do anything about it.
+    expect(await refusal(bob)).not.toMatch(/KEY|acme/);
+    expect(copies()).toBe(0);
+    // Its administrators are told without waiting for the next reading.
+    await vi.waitFor(async () => {
+      const told = await h.call('GET', `/api/v1/spaces/${slug}/sources`, { token: alice });
+      expect(told.body.items[0].problem).toBe('KEY_REFUSED');
+    });
+    host.keys.set(READ, { scopes: ['read_api', 'read_repository'] });
+    expect((await files(slug, quote, bob)).status).toBe(200);
+    // What is read must be what the security check went through, to the byte.
+    const right = h.db.prepare('SELECT fingerprint FROM space_extensions WHERE id = ?').pluck().get(quote);
+    h.db.prepare("UPDATE space_extensions SET fingerprint = 'another' WHERE id = ?").run(quote);
+    expect(await refusal(alice)).toContain('REPOSITORY_UNREADABLE');
+    h.db.prepare('UPDATE space_extensions SET fingerprint = ? WHERE id = ?').run(right, quote);
+    // Unlinked while it is being read.
+    let unlinked: Promise<{ status: number }> | undefined;
+    host.hold = async (url) => {
+      if (url.includes('git-upload-pack'))
+        await (unlinked ??= h.call('DELETE', `/api/v1/spaces/${slug}/sources/${source}`, { token: alice }));
+    };
+    await commit(sales, { 'skills/quote/SKILL.md': skill('quote', 'Newer.') });
+    expect((await files(slug, quote, alice)).status).toBe(409);
+    host.hold = undefined;
+    expect((await unlinked)?.status).toBe(200);
+    expect(h.db.prepare('SELECT COUNT(*) AS n FROM space_extensions').get()).toEqual({ n: 0 });
+    // Linked again, then gone from the host.
+    await linked(slug);
+    const again = await idOf(slug, 'quote');
+    host.repositories.delete('acme/sales');
+    const gone = await files(slug, again, alice);
+    expect(gone.body.error.message).toContain('SOURCE_NOT_FOUND');
+  });
+
+  it('reads the repository once for people who ask together, and not too often for one person', async () => {
+    const slug = await createSpace();
+    await linked(slug);
+    const quote = await idOf(slug, 'quote');
+    host.seen.length = 0;
+    const together = await Promise.all(Array.from({ length: 5 }, () => files(slug, quote, alice)));
+    expect(together.map((r) => r.status)).toEqual([200, 200, 200, 200, 200]);
+    expect(host.seen.filter((r) => r.url.startsWith('/api/v4/projects/'))).toHaveLength(1);
+    // Quick refusals from there on.
+    host.keys.delete(READ);
+    let last = 0;
+    for (let i = 5; i <= 300; i++) last = (await files(slug, quote, alice)).status;
+    expect(last).toBe(429);
+    await show(slug, [quote]);
+    await join(await invite(slug), bob);
+    expect((await files(slug, quote, bob)).status).toBe(409);
+  });
+
+  it('says that an extension is too large to be sent', async () => {
+    const large: Record<string, string> = {};
+    for (let i = 0; i < 5; i++) large[`skills/huge/data-${i}.txt`] = `${i}`.repeat(4.5 * 1024 * 1024);
+    await add('acme/data', { 'skills/huge/SKILL.md': skill('huge'), ...large });
+    const slug = await createSpace();
+    await linked(slug, { address: `${host.url}/acme/data` });
+    const r = await files(slug, await idOf(slug, 'huge'), alice);
+    expect([r.status, r.body.error.code]).toEqual([422, 'EXTENSION_TOO_LARGE']);
+  });
+});
+
+describe('what a space lets its people take from the public catalog', () => {
+  const at = (slug: string) => `/api/v1/spaces/${slug}/catalog`;
+  const look = async (slug: string, token: string, query = '') =>
+    (await h.call('GET', `${at(slug)}${query}`, { token })).body;
+  const set = (slug: string, body: unknown, token = alice) => h.call('PATCH', at(slug), { token, body });
+  const publish = async (name: string, catalog = 'default'): Promise<number> => {
+    const env = h.indexer.env!;
+    env.AHUB_GIT_MIRRORS = JSON.stringify({
+      ...(JSON.parse(env.AHUB_GIT_MIRRORS!) as object),
+      [`github.com/public/${name}`]: await gitRepo({ 'SKILL.md': skill(name) }),
+    });
+    const r = await h.call('POST', '/api/v1/packages', {
+      token: admin,
+      body: { source: `public/${name}`, name, catalog },
+    });
+    expect([name, r.status]).toEqual([name, 201]);
+    return r.body.package.id as number;
+  };
+
+  it('is everything until an administrator of the space decides otherwise', async () => {
+    const slug = await createSpace();
+    await join(await invite(slug), bob);
+    const rule = async (token: string) =>
+      (await h.call('GET', `/api/v1/spaces/${slug}`, { token })).body.publicCatalog;
+    expect([await rule(bob), (await look(slug, bob)).rule]).toEqual(['everything', 'everything']);
+    for (const wanted of ['accepted', 'nothing', 'everything', 'accepted']) {
+      expect((await set(slug, { rule: wanted })).body.space).toBe(wanted);
+      expect([await rule(bob), (await look(slug, bob)).rule]).toEqual([wanted, wanted]);
+      // Those who choose it are not held by it.
+      expect(await rule(alice)).toBe('everything');
+    }
+    expect((await h.call('GET', '/api/v1/spaces', { token: bob })).body.items[0].publicCatalog).toBe(
+      'accepted',
+    );
+    expect((await set(slug, { rule: 'whatever' })).status).toBe(400);
+    expect((await set(slug, { rule: 'everything' }, bob)).status).toBe(403);
+    const script = issueToken(h.db, ids.alice, 'api', 'ci').token;
+    expect((await set(slug, { rule: 'everything' }, script)).status).toBe(403);
+    expect((await set(slug, { rule: 'everything' }, carol)).status).toBe(404);
+    expect((await h.call('GET', at(slug), { token: carol })).status).toBe(404);
+    expect((await h.call('GET', at(slug), { token: admin })).status).toBe(404);
+    expect(await rule(bob)).toBe('accepted');
+    expect(audits.filter((a) => a.includes('"space.catalog.rule"'))).toHaveLength(4);
+  });
+
+  it('can be another one for a team, and the widest one counts', async () => {
+    const slug = await createSpace();
+    await join(await invite(slug), bob);
+    const sales = await team(slug, 'Sales', [ids.bob]);
+    const support = await team(slug, 'Support');
+    const rules = (sales_: string | null, support_: string | null, rule?: string) =>
+      set(slug, {
+        ...(rule ? { rule } : {}),
+        teams: [
+          { id: sales, rule: sales_ },
+          { id: support, rule: support_ },
+        ],
+      });
+    const bobs = async () => (await look(slug, bob)).rule;
+    expect((await rules('accepted', 'everything', 'nothing')).body.teams).toEqual([
+      { id: sales, name: 'Sales', rule: 'accepted' },
+      { id: support, name: 'Support', rule: 'everything' },
+    ]);
+    expect(await bobs()).toBe('accepted');
+    await h.call('PATCH', `/api/v1/spaces/${slug}/teams/${support}`, {
+      token: alice,
+      body: { add: [ids.bob] },
+    });
+    expect(await bobs()).toBe('everything');
+    // Narrower than the space: the rule of the team still counts, not that of the space.
+    await rules('nothing', null, 'everything');
+    expect(await bobs()).toBe('nothing');
+    await rules(null, null, 'accepted');
+    expect(await bobs()).toBe('accepted');
+    await rules('everything', null);
+    await h.call('DELETE', `/api/v1/spaces/${slug}/teams/${sales}`, { token: alice });
+    expect(await bobs()).toBe('accepted');
+    // Who sees what is told to the administrators only; they can check it for someone.
+    const seen = await look(slug, bob);
+    expect([seen.space, seen.teams]).toEqual([null, null]);
+    expect(await look(slug, alice, `?as=${ids.bob}`)).toMatchObject({ rule: 'accepted', space: null });
+    expect((await h.call('GET', `${at(slug)}?as=${ids.alice}`, { token: bob })).status).toBe(403);
+    expect((await h.call('GET', `${at(slug)}?as=${ids.carol}`, { token: alice })).status).toBe(404);
+    // A team of another space is not one.
+    const other = await createSpace(carol, 'Other');
+    expect((await set(other, { teams: [{ id: support, rule: 'nothing' }] }, carol)).status).toBe(404);
+    // Nor does the rule of a team apply in another space of the same person.
+    await join(await invite(other, 'member', carol), bob);
+    const theirs = (
+      await h.call('POST', `/api/v1/spaces/${other}/teams`, { token: carol, body: { name: 'All' } })
+    ).body.id as number;
+    await h.call('PATCH', `/api/v1/spaces/${other}/teams/${theirs}`, {
+      token: carol,
+      body: { add: [ids.bob] },
+    });
+    await set(other, { rule: 'nothing', teams: [{ id: theirs, rule: 'everything' }] }, carol);
+    expect([await bobs(), (await look(other, bob)).rule]).toEqual(['accepted', 'everything']);
+    expect((await look(slug, alice)).teams).toEqual([{ id: support, name: 'Support', rule: null }]);
+  });
+
+  it('names the packages accepted, those of the public catalog only', async () => {
+    const [pdf, docx] = [await publish('pdf'), await publish('docx')];
+    await h.call('POST', '/api/v1/catalogs', {
+      token: admin,
+      body: { slug: 'internal', name: 'Internal', visibility: 'private' },
+    });
+    const hidden = await publish('internal-secret', 'internal');
+    const slug = await createSpace();
+    await join(await invite(slug), bob);
+    const accepted = async (token: string) => (await look(slug, token)).accepted.map((p: any) => p.name);
+    const r = await set(slug, { rule: 'accepted', accept: [pdf, docx, pdf] });
+    expect(r.body.accepted.map((p: any) => p.name)).toEqual(['docx', 'pdf']);
+    expect(r.body.accepted[1]).toMatchObject({
+      id: pdf,
+      description: 'Does pdf.',
+      source: expect.any(String),
+    });
+    expect(await accepted(bob)).toEqual(['docx', 'pdf']);
+    // The packs they are in, so that `ahub` only shows those that are of use.
+    h.db
+      .exec(`INSERT INTO collections (id, slug, title, created_at, updated_at) VALUES (1, 'office', 'Office', '', '');
+      INSERT INTO collection_packages (collection_id, package_id, selected) VALUES (1, ${pdf}, 1), (1, ${docx}, 0)`);
+    expect((await look(slug, bob)).accepted.map((p: any) => p.packs)).toEqual([
+      [{ slug: 'office', selected: false }],
+      [{ slug: 'office', selected: true }],
+    ]);
+    for (const accept of [[hidden], [999999], [pdf, hidden]]) {
+      const no = await set(slug, { accept });
+      expect([no.status, JSON.stringify(no.body).includes('internal-secret')]).toEqual([404, false]);
+    }
+    await set(slug, { remove: [docx, 999999] });
+    expect(await accepted(bob)).toEqual(['pdf']);
+    // The list is for those it concerns.
+    await set(slug, { rule: 'nothing' });
+    expect(await accepted(bob)).toEqual([]);
+    expect(await accepted(alice)).toEqual(['pdf']);
+    await set(slug, { rule: 'accepted' });
+    // Taken down from the public catalog: no longer accepted, and its number is worth nothing more.
+    h.db.prepare("UPDATE packages SET status = 'removed' WHERE id = ?").run(pdf);
+    await h.call('POST', `/api/v1/packages/${docx}/remove`, { token: admin, body: { reason: 'test' } });
+    expect(await accepted(bob)).toEqual([]);
+    expect(audits.filter((a) => a.includes('"space.catalog.packages"'))).toHaveLength(2);
+    // One space says nothing of another.
+    const other = await createSpace(carol, 'Other');
+    expect(await look(other, carol)).toMatchObject({ rule: 'everything', space: 'everything', accepted: [] });
+  });
+});
+
 describe('an invitation for one person', () => {
   it('opens to their GitHub account only, and stays good for them', async () => {
     const slug = await createSpace();
@@ -1445,6 +1875,70 @@ describe('GitHub', () => {
     host.github.asked.length = 0;
     await options.reader.read(source.id);
     expect(host.github.asked).toEqual([]);
+  });
+
+  it('gives files to install only while its person administers the repository, with a token for it alone', async () => {
+    const slug = await linkedSpace();
+    await show(
+      slug,
+      (await extensions(slug)).map((e) => e.id as number),
+    );
+    await join(await invite(slug), bob);
+    const id = await idOf(slug, 'sales');
+    host.github.asked.length = 0;
+    expect(contents(await files(slug, id, bob))['SKILL.md']).toBe(skill('sales'));
+    // One to ask who administers it, one to read it.
+    expect(
+      host.github.asked.map((a) => [a.body.repository_ids ?? a.body.repositories, a.body.permissions]),
+    ).toEqual([
+      [['sales'], { metadata: 'read' }],
+      [[numbers.sales], { contents: 'read', metadata: 'read' }],
+    ]);
+
+    const account = host.github.installations.get(installation)!;
+    const refusal = async () => {
+      host.seen.length = 0;
+      const told = (await files(slug, id, alice)).body.error;
+      expect([told?.code, copies()]).toEqual(['EXTENSION_UNAVAILABLE', 0]);
+      expect((await files(slug, id, bob)).body.error.code).toMatch(/EXTENSION_UNAVAILABLE|NOT_FOUND/);
+      return /\((\w+):/.exec(told.message as string)?.[1];
+    };
+    account.suspended = true;
+    expect(await refusal()).toBe('APP_SUSPENDED');
+    account.suspended = false;
+    host.github.slowDown = true;
+    expect(await refusal()).toBe('HOST_ERROR');
+    host.github.slowDown = false;
+    expect((await files(slug, id, bob)).status).toBe(200);
+    // Alice no longer administers it: known here before the next reading.
+    host.github.repository('acme/sales', { alice: 'write', carol: 'admin' });
+    expect(await refusal()).toBe('PERSON_LOST');
+    host.github.repository('acme/sales', { alice: 'admin' });
+    expect((await files(slug, id, bob)).status).toBe(200);
+    // She no longer manages the space, which GitHub knows nothing about.
+    await join(await invite(slug, 'admin'), carol).catch(() => undefined);
+    h.db.prepare("UPDATE space_members SET role = 'admin' WHERE user_id = ?").run(ids.bob);
+    await h.call('PATCH', `/api/v1/spaces/${slug}/members/${ids.alice}`, {
+      token: bob,
+      body: { role: 'member' },
+    });
+    host.seen.length = 0;
+    expect((await files(slug, id, bob)).body.error.message).toContain('PERSON_LOST');
+    expect(host.seen).toEqual([]);
+    await h.call('PATCH', `/api/v1/spaces/${slug}/members/${ids.alice}`, {
+      token: bob,
+      body: { role: 'admin' },
+    });
+    // Another repository has taken its name: the installation does not follow the name.
+    const number = host.github.repository('acme/sales', { alice: 'admin' });
+    h.db.prepare('UPDATE space_repositories SET host_id = ? WHERE host_id = ?').run(number + 1000, number);
+    expect((await files(slug, id, bob)).body.error.message).toContain('SOURCE_NOT_FOUND');
+    h.db.prepare('UPDATE space_repositories SET host_id = ? WHERE host_id = ?').run(number, number + 1000);
+    // Taken back from the app: what was read goes with it, without waiting.
+    account.shared.delete('acme/sales');
+    expect((await files(slug, id, alice)).body.error.code).toBe('EXTENSION_UNAVAILABLE');
+    await read(slug);
+    expect(await names(slug, bob)).toEqual(['tools']);
   });
 
   it('erases what was read when the company takes it back on GitHub', async () => {

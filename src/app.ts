@@ -3840,7 +3840,39 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
       ? c.text(options.openaiAppsChallenge)
       : c.json({ error: { code: 'NOT_FOUND', message: 'No challenge configured.' } }, 404),
   );
-  mountSpaces(app, { db, spaces: options.spaces, people: appPeople, currentUser, audit });
+  mountSpaces(app, {
+    db,
+    spaces: options.spaces,
+    people: appPeople,
+    currentUser,
+    audit,
+    ...(webUrl ? { webUrl } : {}),
+    packages: (ids, lang) => {
+      const wanted = new Set(ids);
+      const packs = new Map<number, Array<{ slug: string; selected: boolean }>>();
+      for (const p of db
+        .prepare(
+          'SELECT cp.package_id AS id, cp.selected, c.slug FROM collection_packages cp JOIN collections c ON c.id = cp.collection_id ORDER BY c.position, c.id',
+        )
+        .all() as Array<{ id: number; selected: number; slug: string }>)
+        if (wanted.has(p.id))
+          packs.set(p.id, [...(packs.get(p.id) ?? []), { slug: p.slug, selected: p.selected === 1 }]);
+      const open = new Set(
+        db.prepare("SELECT id FROM catalogs WHERE visibility = 'public'").pluck().all() as number[],
+      );
+      return publishedPackages()
+        .filter(({ row }) => wanted.has(row.id) && open.has(row.catalog_id))
+        .map(({ row }) => ({
+          id: row.id,
+          name: row.name,
+          title: titlesIn(lang as Lang).get(row.id) ?? null,
+          description: describe(row, lang as Lang).description,
+          source: row.source,
+          tools: JSON.parse(row.tools) as Array<z.infer<typeof ToolSchema>>,
+          packs: packs.get(row.id) ?? [],
+        }));
+    },
+  });
   for (const p of ext.provisioning) p.mount(app);
   return app;
 }

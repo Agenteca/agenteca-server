@@ -389,6 +389,21 @@ export const MIGRATIONS: string[] = [
     PRIMARY KEY (invitation_id, team_id)
   );
   `,
+  // 15: What a space lets its people install from the public catalog, the same for everyone or not from
+  // one team to another (null: like the space), and the extensions it has accepted one by one.
+  `
+  ALTER TABLE spaces ADD COLUMN public_catalog TEXT NOT NULL DEFAULT 'everything'
+    CHECK (public_catalog IN ('everything','accepted','nothing'));
+  ALTER TABLE space_teams ADD COLUMN public_catalog TEXT
+    CHECK (public_catalog IN ('everything','accepted','nothing'));
+  CREATE TABLE space_accepted_packages (
+    space_id INTEGER NOT NULL REFERENCES spaces(id) ON DELETE CASCADE,
+    package_id INTEGER NOT NULL REFERENCES packages(id) ON DELETE CASCADE,
+    accepted_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    accepted_at TEXT NOT NULL,
+    PRIMARY KEY (space_id, package_id)
+  );
+  `,
 ];
 
 /** Opens the database (file or `:memory:`) and applies the missing migrations. */
@@ -573,9 +588,14 @@ export interface SpaceRow {
   id: number;
   slug: string;
   name: string;
+  /** What its people can install from the public catalog, unless one of their teams has its own rule. */
+  public_catalog: CatalogRule;
   created_by: number | null;
   created_at: string;
 }
+
+/** What people can install from the public catalog: all of it, what their space has accepted, or nothing. */
+export type CatalogRule = 'everything' | 'accepted' | 'nothing';
 
 /** `admin`: links repositories, chooses what is shown, invites. `member`: sees what is shown. */
 export type SpaceRole = 'admin' | 'member';

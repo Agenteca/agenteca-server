@@ -1,7 +1,7 @@
-import { createHash } from 'node:crypto';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import {
+  contentFingerprint,
   deployableTargets,
   type Finding,
   hasBlocking,
@@ -55,7 +55,7 @@ const MAX_BYTES = 50 * 1024 * 1024;
 const INSTALLED = /(^|\/)(node_modules|apm_modules|vendor|\.git)\//;
 const LOCK_FILES = /(^|\/)apm\.lock(\.yaml)?$/;
 
-interface Candidate {
+export interface Candidate {
   folder: string;
   kind: 'package' | 'skill';
   /** The file that shows there is an extension. */
@@ -142,7 +142,7 @@ export async function findExtensions(
     }
     let extension: FoundExtension | undefined;
     try {
-      extension = await readCandidate(c, contents, repositoryName, workDir);
+      extension = (await readCandidate(c, contents, repositoryName, workDir))?.extension;
     } catch {
       out.unread.push({ folder: c.folder, reason: 'unreadable' });
       continue;
@@ -174,12 +174,20 @@ function installedFiles(locks: RepositoryFile[], contents: Map<string, Buffer>):
   return out;
 }
 
-async function readCandidate(
+/** One file of an extension, with its content. */
+export interface ExtensionFile {
+  path: string;
+  bytes: Buffer;
+  executable: boolean;
+}
+
+/** Reads one folder: what describes its extension, and the files this was read from. */
+export async function readCandidate(
   c: Candidate,
   contents: Map<string, Buffer>,
   repositoryName: string,
   workDir: string,
-): Promise<FoundExtension | undefined> {
+): Promise<{ extension: FoundExtension; files: ExtensionFile[] } | undefined> {
   const dir = await mkdtemp(path.join(workDir, 'extension-'));
   try {
     const own = c.files.map((f) => ({ ...f, path: c.folder ? f.path.slice(c.folder.length + 1) : f.path }));
@@ -205,13 +213,10 @@ async function readCandidate(
       ...summarizePackage(content),
       deployableTargets: deployableTargets(content),
     };
-    const read = content.sourceFiles
-      .map((f) => ({ path: f.relPath, size: f.bytes.length }))
+    const files = content.sourceFiles
+      .map((f) => ({ path: f.relPath, bytes: f.bytes, executable: f.executable }))
       .sort((a, b) => (a.path < b.path ? -1 : 1));
-    const fingerprint = createHash('sha256');
-    for (const f of [...content.sourceFiles].sort((a, b) => (a.relPath < b.relPath ? -1 : 1)))
-      fingerprint.update(`${f.relPath}\0${f.bytes.length}\0`).update(f.bytes);
-    return {
+    const extension: FoundExtension = {
       folder: c.folder,
       name,
       description: description ?? null,
@@ -220,11 +225,12 @@ async function readCandidate(
       tools: toolsFromSummary(summary),
       nativePlugin: content.layout === 'plugin',
       summary,
-      files: read,
+      files: files.map((f) => ({ path: f.path, size: f.bytes.length })),
       findings,
       blocked: hasBlocking(findings),
-      fingerprint: fingerprint.digest('hex'),
+      fingerprint: contentFingerprint(content.sourceFiles),
     };
+    return { extension, files };
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

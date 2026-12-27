@@ -41,7 +41,13 @@ import {
   sourceUrl,
 } from './hosts.js';
 import type { NetworkRules } from './network.js';
-import { keyPurpose, saveKeyInfo, type SpaceReader } from './reader.js';
+import {
+  type AcceptedPackage,
+  catalogRule,
+  CatalogRuleSchema,
+  mountPublicCatalog,
+} from './public-catalog.js';
+import { keyPurpose, type NotDelivered, saveKeyInfo, type SpaceReader } from './reader.js';
 import type { SecretBox } from './secrets.js';
 
 export interface SpacesOptions {
@@ -60,6 +66,10 @@ export interface SpacesContext {
   /** Whom the GitHub App has recognised in each session: never in the database. */
   people: SessionMemory<{ token: string; person: GitHubPerson }>;
   currentUser(c: Context<Env>): User;
+  /** Public address of the web site: the extensions then carry a `webUrl`. */
+  webUrl?: string;
+  /** The published packages of the public catalogs among these, by name, in a language. */
+  packages(ids: number[], lang?: string): AcceptedPackage[];
   audit(
     c: Context<Env>,
     action: string,
@@ -102,6 +112,10 @@ const SpaceSchema = z
     teams: z.array(TeamRefSchema).openapi({ description: 'Your teams in it.' }),
     extensionCount: z.number().int().openapi({ description: 'Extensions you can see.' }),
     memberCount: z.number().int(),
+    webUrl: z.string().optional().openapi({ description: 'Its page on the web site.' }),
+    publicCatalog: CatalogRuleSchema.openapi({
+      description: 'What this space lets you install from the public catalog.',
+    }),
     createdAt: z.string(),
   })
   .openapi('Space');
@@ -159,6 +173,12 @@ const ExtensionSchema = z
     repository: z.object({ path: z.string(), url: z.string() }),
     folder: z.string(),
     url: z.string().openapi({ description: 'Its folder on the git host.' }),
+    fingerprint: z.string().openapi({ description: 'Changes when one of its files does.' }),
+    reference: z.string().openapi({
+      description:
+        'What `ahub add` takes: `<name>@<space>`, or `space:<space>/<id>` when another one you see has the same name.',
+    }),
+    webUrl: z.string().optional().openapi({ description: 'Its page on the web site.' }),
     foundAt: z.string(),
     changedAt: z.string(),
   })
@@ -172,6 +192,24 @@ const ExtensionDetailSchema = ExtensionSchema.omit({ contents: true })
     commit: z.string().nullable(),
   })
   .openapi('SpaceExtensionDetail');
+const DeliverySchema = z
+  .object({
+    name: z.string(),
+    folderName: z.string().openapi({ description: 'Name of its folder, or of its repository at the root.' }),
+    version: z.string().nullable(),
+    commit: z.string(),
+    fingerprint: z.string().openapi({
+      description: 'SHA-256 of, for each file by path: path, NUL, size, NUL, content.',
+    }),
+    files: z.array(
+      z.object({
+        path: z.string(),
+        executable: z.boolean(),
+        content: z.string().openapi({ description: 'In base64.' }),
+      }),
+    ),
+  })
+  .openapi('SpaceExtensionFiles');
 const MemberSchema = OwnerSchema.extend({
   userId: z.number().int(),
   role: RoleSchema,
@@ -238,10 +276,12 @@ const refusals = { 401: errors[401], 403: errors[403], 404: errors[404] };
  */
 export function mountSpaces(
   app: OpenAPIHono<Env>,
-  { db, spaces, people, currentUser, audit }: SpacesContext,
+  { db, spaces, people, currentUser, webUrl, packages, audit }: SpacesContext,
 ): void {
   // Each address given by a person makes the server call another one.
   const checks = new RateLimiter(30, 60 * 60 * 1000);
+  // Each installation makes it read a repository.
+  const installs = new RateLimiter(300, 60 * 60 * 1000);
 
   const enabled = (): SpacesOptions => {
     if (!spaces) throw new HttpError(404, 'SPACES_OFF', 'this server has no private spaces');
@@ -343,6 +383,8 @@ export function mountSpaces(
       ...seenBy(role, userId).args,
     ),
     memberCount: count('SELECT COUNT(*) AS n FROM space_members WHERE space_id = ?', space.id),
+    ...(webUrl ? { webUrl: `${webUrl}/spaces/${space.slug}` } : {}),
+    publicCatalog: catalogRule(db, space, role, userId),
     createdAt: space.created_at,
   });
   const sourceDto = (s: SpaceSourceRow): z.infer<typeof SourceSchema> => ({
@@ -388,7 +430,12 @@ export function mountSpaces(
         SELECT t.id, t.name FROM space_extension_teams x JOIN space_teams t ON t.id = x.team_id
         WHERE x.extension_id = e.id ORDER BY t.name, t.id) t) AS teams ${FROM_SPACE}`;
   /** `reader`: role of the person it is for. A member is not told who else sees an extension. */
-  const extensionDto = (e: Listed, reader: SpaceRole): z.infer<typeof ExtensionSchema> => {
+  const extensionDto = (
+    e: Listed,
+    reader: SpaceRole,
+    slug: string,
+    alone: boolean,
+  ): z.infer<typeof ExtensionSchema> => {
     const contents = JSON.parse(e.summary) as z.infer<typeof ContentsSchema>;
     const findings = JSON.parse(e.findings) as Array<{ severity: string }>;
     return {
@@ -413,10 +460,16 @@ export function mountSpaces(
       repository: { path: e.repository_path, url: e.repository_url },
       folder: e.folder,
       url: folderUrl(e.kind, e.repository_url, e.commit_sha, e.folder),
+      fingerprint: e.fingerprint,
+      reference: referenceOf(e, slug, alone),
+      ...(webUrl ? { webUrl: `${webUrl}/spaces/${slug}/extensions/${e.id}` } : {}),
       foundAt: e.found_at,
       changedAt: e.changed_at,
     };
   };
+  /** `alone`: nothing else that this person sees has its name. */
+  const referenceOf = (e: Pick<Listed, 'id' | 'name'>, slug: string, alone: boolean): string =>
+    alone && /^[a-z0-9][\w.-]*$/i.test(e.name) ? `${e.name}@${slug}` : `space:${slug}/${e.id}`;
   const invitationDto = (i: SpaceInvitationRow): z.infer<typeof InvitationSchema> => {
     const by = i.created_by === null ? undefined : userRow(i.created_by);
     return {
@@ -622,7 +675,10 @@ export function mountSpaces(
       const rows = db
         .prepare(`${LISTED}${seen.sql} ORDER BY e.name COLLATE NOCASE, e.id`)
         .all(space.id, ...seen.args) as Listed[];
-      return c.json({ items: rows.map((e) => extensionDto(e, role)) }, 200);
+      const named = new Map<string, number>();
+      for (const { name } of rows) named.set(name.toLowerCase(), (named.get(name.toLowerCase()) ?? 0) + 1);
+      const alone = (e: Listed): boolean => named.get(e.name.toLowerCase()) === 1;
+      return c.json({ items: rows.map((e) => extensionDto(e, role, space.slug, alone(e))) }, 200);
     },
   );
 
@@ -630,13 +686,20 @@ export function mountSpaces(
     c: Context<Env>,
     slug: string,
     extensionId: number,
-  ): { e: Listed; role: SpaceRole } => {
+  ): { e: Listed; role: SpaceRole; alone: () => boolean } => {
     const { space, user, role } = spaceOf(c, slug);
     const seen = seenBy(role, user.id);
     const e = db.prepare(`${LISTED} AND e.id = ?${seen.sql}`).get(space.id, extensionId, ...seen.args) as
       Listed | undefined;
     if (!e) throw new HttpError(404, 'NOT_FOUND', `extension ${extensionId} not found`);
-    return { e, role };
+    const alone = (): boolean =>
+      count(
+        `SELECT COUNT(*) AS n ${FROM_SPACE} AND e.name = ? COLLATE NOCASE${seen.sql}`,
+        space.id,
+        e.name,
+        ...seen.args,
+      ) === 1;
+    return { e, role, alone };
   };
 
   app.openapi(
@@ -652,18 +715,99 @@ export function mountSpaces(
     }),
     (c) => {
       const params = c.req.valid('param');
-      const { e, role } = extensionOf(c, params.slug, params.id);
+      const { e, role, alone } = extensionOf(c, params.slug, params.id);
       const { skills, agents, commands, instructions, hooks, mcpServers, scripts } = JSON.parse(
         e.summary,
       ) as z.infer<typeof ContentsSchema> & { scripts: string[] };
       return c.json(
         {
-          ...extensionDto(e, role),
+          ...extensionDto(e, role, params.slug, alone()),
           contents: { skills, agents, commands, instructions, hooks, mcpServers },
           scripts,
           files: JSON.parse(e.files) as Array<{ path: string; size: number }>,
           findings: JSON.parse(e.findings) as Array<z.infer<typeof FindingSchema>>,
           commit: e.commit_sha,
+        },
+        200,
+      );
+    },
+  );
+
+  /** What is said to those who install: only the administrators of the space can do something about it. */
+  const unavailable = (e: unknown, role: SpaceRole): never => {
+    if (!(e instanceof SourceError)) throw e;
+    const why = role === 'admin' ? ` (${e.code}: ${e.message})` : '';
+    throw new HttpError(
+      409,
+      'EXTENSION_UNAVAILABLE',
+      `the space cannot read the repository of this extension at the moment${why}`,
+    );
+  };
+  const NOT_DELIVERED: Record<NotDelivered, () => HttpError> = {
+    gone: () => new HttpError(404, 'NOT_FOUND', 'this extension is no longer in its repository'),
+    blocked: () =>
+      new HttpError(409, 'EXTENSION_BLOCKED', 'the security check found serious problems in this extension'),
+    'too-large': () =>
+      new HttpError(422, 'EXTENSION_TOO_LARGE', 'this extension is too large to be installed'),
+  };
+
+  app.openapi(
+    createRoute({
+      method: 'get',
+      path: '/api/v1/spaces/{slug}/extensions/{id}/files',
+      tags: ['Spaces'],
+      summary: 'Files of an extension of a private space, to install it',
+      description:
+        'Read in its repository at that moment, for someone who sees the extension: this server keeps no copy. What the security check blocks is given to nobody.',
+      security,
+      request: {
+        params: z.object({ slug: Slug, id: id('id') }),
+        query: z.object({
+          purpose: z.enum(['install', 'read']).default('install').openapi({
+            description: 'For the journal: `read` to look at the files before choosing.',
+          }),
+        }),
+      },
+      responses: {
+        200: json(DeliverySchema, 'Files'),
+        401: errors[401],
+        404: errors[404],
+        409: errors[409],
+        422: errors[422],
+        429: errors[429],
+      },
+    }),
+    async (c) => {
+      const params = c.req.valid('param');
+      const { e, role } = extensionOf(c, params.slug, params.id);
+      if (e.scan_blocked === 1) throw NOT_DELIVERED.blocked();
+      if (!installs.take(`user:${currentUser(c).id}`))
+        throw new HttpError(429, 'RATE_LIMITED', 'too many installations; try again in an hour');
+      const given = await enabled()
+        .reader.deliver(e.id)
+        .catch((error: unknown) => unavailable(error, role));
+      if (typeof given === 'string') throw NOT_DELIVERED[given]();
+      // The rights here may have changed while the repository was being read, and so may the extension.
+      const now = extensionOf(c, params.slug, params.id).e;
+      if (now.scan_blocked === 1) throw NOT_DELIVERED.blocked();
+      if (now.fingerprint !== given.fingerprint)
+        throw new HttpError(409, 'EXTENSION_CHANGED', 'this extension has just changed; try again');
+      audit(c, `space.extension.${c.req.valid('query').purpose}`, 'success', params.slug, {
+        extension: e.id,
+        commit: given.commit,
+      });
+      return c.json(
+        {
+          name: now.name,
+          folderName: (now.folder || now.repository_path).split('/').at(-1)!,
+          version: now.version,
+          commit: given.commit,
+          fingerprint: given.fingerprint,
+          files: given.files.map((f) => ({
+            path: f.path,
+            executable: f.executable,
+            content: f.bytes.toString('base64'),
+          })),
         },
         200,
       );
@@ -1367,6 +1511,8 @@ export function mountSpaces(
       return c.json({ ok: true as const }, 200);
     },
   );
+
+  mountPublicCatalog(app, Slug, { db, packages, spaceOf, managed, memberOf, teamOf, audit });
 
   // --- Teams ---------------------------------------------------------------------
 

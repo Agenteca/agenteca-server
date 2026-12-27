@@ -1592,6 +1592,13 @@
           "memberCount": {
             "type": "integer"
           },
+          "webUrl": {
+            "type": "string",
+            "description": "Its page on the web site."
+          },
+          "publicCatalog": {
+            "$ref": "#/components/schemas/SpaceCatalogRule"
+          },
           "createdAt": {
             "type": "string"
           }
@@ -1603,6 +1610,7 @@
           "teams",
           "extensionCount",
           "memberCount",
+          "publicCatalog",
           "createdAt"
         ]
       },
@@ -1628,6 +1636,15 @@
           "id",
           "name"
         ]
+      },
+      "SpaceCatalogRule": {
+        "type": "string",
+        "enum": [
+          "nothing",
+          "accepted",
+          "everything"
+        ],
+        "description": "What this space lets you install from the public catalog."
       },
       "SpaceExtension": {
         "type": "object",
@@ -1701,6 +1718,18 @@
             "type": "string",
             "description": "Its folder on the git host."
           },
+          "fingerprint": {
+            "type": "string",
+            "description": "Changes when one of its files does."
+          },
+          "reference": {
+            "type": "string",
+            "description": "What `ahub add` takes: `<name>@<space>`, or `space:<space>/<id>` when another one you see has the same name."
+          },
+          "webUrl": {
+            "type": "string",
+            "description": "Its page on the web site."
+          },
           "foundAt": {
             "type": "string"
           },
@@ -1722,6 +1751,8 @@
           "repository",
           "folder",
           "url",
+          "fingerprint",
+          "reference",
           "foundAt",
           "changedAt"
         ]
@@ -1821,6 +1852,18 @@
           "url": {
             "type": "string",
             "description": "Its folder on the git host."
+          },
+          "fingerprint": {
+            "type": "string",
+            "description": "Changes when one of its files does."
+          },
+          "reference": {
+            "type": "string",
+            "description": "What `ahub add` takes: `<name>@<space>`, or `space:<space>/<id>` when another one you see has the same name."
+          },
+          "webUrl": {
+            "type": "string",
+            "description": "Its page on the web site."
           },
           "foundAt": {
             "type": "string"
@@ -1983,6 +2026,8 @@
           "repository",
           "folder",
           "url",
+          "fingerprint",
+          "reference",
           "foundAt",
           "changedAt",
           "contents",
@@ -1990,6 +2035,62 @@
           "files",
           "findings",
           "commit"
+        ]
+      },
+      "SpaceExtensionFiles": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "folderName": {
+            "type": "string",
+            "description": "Name of its folder, or of its repository at the root."
+          },
+          "version": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "commit": {
+            "type": "string"
+          },
+          "fingerprint": {
+            "type": "string",
+            "description": "SHA-256 of, for each file by path: path, NUL, size, NUL, content."
+          },
+          "files": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "path": {
+                  "type": "string"
+                },
+                "executable": {
+                  "type": "boolean"
+                },
+                "content": {
+                  "type": "string",
+                  "description": "In base64."
+                }
+              },
+              "required": [
+                "path",
+                "executable",
+                "content"
+              ]
+            }
+          }
+        },
+        "required": [
+          "name",
+          "folderName",
+          "version",
+          "commit",
+          "fingerprint",
+          "files"
         ]
       },
       "SpaceAudienceChoice": {
@@ -2211,6 +2312,147 @@
               "teams"
             ]
           }
+        ]
+      },
+      "SpacePublicCatalog": {
+        "type": "object",
+        "properties": {
+          "rule": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/SpaceCatalogRule"
+              },
+              {
+                "description": "The rule for you: that of your teams that have one, the widest when there are several, or that of the space. It never limits the administrators of the space."
+              }
+            ]
+          },
+          "space": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/SpaceCatalogRule"
+              },
+              {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "The rule of the space (told to its administrators only)."
+              }
+            ]
+          },
+          "teams": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "integer"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "rule": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/SpaceCatalogRule"
+                    },
+                    {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "description": "What the people of a space can install from the public catalog: `everything`, only what the space has `accepted`, or `nothing`."
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "id",
+                "name",
+                "rule"
+              ]
+            },
+            "description": "Null rule: like the space. Told to the administrators of the space only."
+          },
+          "accepted": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SpaceAcceptedPackage"
+            },
+            "description": "What the space has accepted; empty for someone whose rule is not `accepted`."
+          }
+        },
+        "required": [
+          "rule",
+          "space",
+          "teams",
+          "accepted"
+        ]
+      },
+      "SpaceAcceptedPackage": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "integer"
+          },
+          "name": {
+            "type": "string"
+          },
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "source": {
+            "type": "string",
+            "description": "OpenAPM reference, whatever the version."
+          },
+          "tools": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Tool"
+            }
+          },
+          "packs": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "slug": {
+                  "type": "string"
+                },
+                "selected": {
+                  "type": "boolean",
+                  "description": "The pack installs it; otherwise it only offers it."
+                }
+              },
+              "required": [
+                "slug",
+                "selected"
+              ]
+            },
+            "description": "The packs of the public catalog that have it."
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "title",
+          "description",
+          "source",
+          "tools",
+          "packs"
         ]
       },
       "SpaceTeam": {
@@ -7956,6 +8198,118 @@
         }
       }
     },
+    "/api/v1/spaces/{slug}/extensions/{id}/files": {
+      "get": {
+        "tags": [
+          "Spaces"
+        ],
+        "summary": "Files of an extension of a private space, to install it",
+        "description": "Read in its repository at that moment, for someone who sees the extension: this server keeps no copy. What the security check blocks is given to nobody.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+              "example": "acme-7k2d"
+            },
+            "required": true,
+            "name": "slug",
+            "in": "path"
+          },
+          {
+            "schema": {
+              "type": "integer",
+              "exclusiveMinimum": 0
+            },
+            "required": true,
+            "name": "id",
+            "in": "path"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "enum": [
+                "install",
+                "read"
+              ],
+              "default": "install",
+              "description": "For the journal: `read` to look at the files before choosing."
+            },
+            "required": false,
+            "description": "For the journal: `read` to look at the files before choosing.",
+            "name": "purpose",
+            "in": "query"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Files",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SpaceExtensionFiles"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable content",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/spaces/{slug}/sources": {
       "get": {
         "tags": [
@@ -9180,6 +9534,283 @@
                   "required": [
                     "ok"
                   ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Insufficient rights",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/spaces/{slug}/catalog": {
+      "get": {
+        "tags": [
+          "Spaces"
+        ],
+        "summary": "What you can install from the public catalog, by the rule of a private space",
+        "description": "`ahub` follows it for the people signed in to the space. `as` gives an administrator what someone else can install, to check it.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+              "example": "acme-7k2d"
+            },
+            "required": true,
+            "name": "slug",
+            "in": "path"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "enum": [
+                "en",
+                "fr",
+                "es",
+                "zh",
+                "hi"
+              ]
+            },
+            "required": false,
+            "name": "lang",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "integer",
+              "exclusiveMinimum": 0,
+              "description": "A person of the space (its administrators only)."
+            },
+            "required": false,
+            "description": "A person of the space (its administrators only).",
+            "name": "as",
+            "in": "query"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Rule and accepted packages",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SpacePublicCatalog"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Insufficient rights",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "tags": [
+          "Spaces"
+        ],
+        "summary": "Chooses what the people of a private space can install from the public catalog",
+        "description": "`accept` and `remove` name packages of the public catalog by their number. A package is accepted for its next versions too, with what it brings by itself.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+              "example": "acme-7k2d"
+            },
+            "required": true,
+            "name": "slug",
+            "in": "path"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "enum": [
+                "en",
+                "fr",
+                "es",
+                "zh",
+                "hi"
+              ]
+            },
+            "required": false,
+            "name": "lang",
+            "in": "query"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "rule": {
+                    "allOf": [
+                      {
+                        "$ref": "#/components/schemas/SpaceCatalogRule"
+                      },
+                      {
+                        "description": "What the people of a space can install from the public catalog: `everything`, only what the space has `accepted`, or `nothing`."
+                      }
+                    ]
+                  },
+                  "teams": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "id": {
+                          "type": "integer",
+                          "exclusiveMinimum": 0
+                        },
+                        "rule": {
+                          "allOf": [
+                            {
+                              "$ref": "#/components/schemas/SpaceCatalogRule"
+                            },
+                            {
+                              "type": [
+                                "string",
+                                "null"
+                              ],
+                              "description": "What the people of a space can install from the public catalog: `everything`, only what the space has `accepted`, or `nothing`."
+                            }
+                          ]
+                        }
+                      },
+                      "required": [
+                        "id",
+                        "rule"
+                      ]
+                    },
+                    "maxItems": 100,
+                    "default": []
+                  },
+                  "accept": {
+                    "type": "array",
+                    "items": {
+                      "type": "integer",
+                      "exclusiveMinimum": 0
+                    },
+                    "maxItems": 500,
+                    "default": []
+                  },
+                  "remove": {
+                    "type": "array",
+                    "items": {
+                      "type": "integer",
+                      "exclusiveMinimum": 0
+                    },
+                    "maxItems": 2000,
+                    "default": []
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Rule and accepted packages",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SpacePublicCatalog"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
                 }
               }
             }

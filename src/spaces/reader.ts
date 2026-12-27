@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, readdir, rm } from 'node:fs/promises';
 import path from 'node:path';
 import type { Db, SpaceExtensionRow, SpaceRepositoryRow, SpaceSourceRow } from '../db.js';
 import { SourceError, type SourceProblem } from './errors.js';
-import { type Findings, findExtensions } from './find.js';
+import { candidates, type ExtensionFile, type Findings, findExtensions, readCandidate } from './find.js';
 import { type CopyLimits, PrivateRepository } from './git.js';
 import { type GitHubApp, type GitHubListing, readLink } from './github-app.js';
 import {
@@ -34,9 +34,43 @@ const READER = 1;
 const COPY = 'space-';
 /** Sources read at the same time. */
 const MAX_READINGS = 2;
+/** Extensions prepared at the same time for the people who install them. */
+const MAX_DELIVERIES = 4;
+/** Room that the files of one extension can take, to be sent whole. */
+const MAX_DELIVERY_BYTES = 20 * 1024 * 1024;
+
+/** Lets a few tasks run at the same time; the others wait for their turn. */
+class Lane {
+  private readonly waiting: Array<() => void> = [];
+  private running = 0;
+  constructor(private readonly size: number) {}
+
+  async run<T>(task: () => Promise<T>): Promise<T> {
+    if (this.running >= this.size) await new Promise<void>((go) => this.waiting.push(go));
+    else this.running++;
+    try {
+      return await task();
+    } finally {
+      const next = this.waiting.shift();
+      if (next) next();
+      else this.running--;
+    }
+  }
+}
+
+/** What someone installs: the files of an extension, as its repository has them at that moment. */
+export interface Delivery {
+  commit: string;
+  fingerprint: string;
+  files: ExtensionFile[];
+}
+/** `gone`: no longer in its repository, `blocked`: by the security check, `too-large`: to be sent. */
+export type NotDelivered = 'gone' | 'blocked' | 'too-large';
 
 /** Someone took the repositories back, on GitHub: what was read from them goes. */
 const WITHDRAWN: ReadonlySet<SourceProblem> = new Set(['APP_REMOVED', 'NOT_SHARED']);
+/** Says nothing of the rights: the host may answer in a moment. */
+const PASSING: ReadonlySet<SourceProblem> = new Set(['HOST_UNREACHABLE', 'HOST_ERROR', 'GITHUB_OFF']);
 /** The host says that a repository is not there for us; anything else can be a passing failure. */
 const GONE: ReadonlySet<SourceProblem> = new Set(['SOURCE_NOT_FOUND', ...WITHDRAWN]);
 
@@ -49,8 +83,9 @@ export const keyPurpose = (s: Pick<SpaceSourceRow, 'space_id' | 'kind' | 'base'>
 /** Reads the repositories that the spaces link, and keeps what describes their extensions. */
 export class SpaceReader {
   private readonly readings = new Map<number, Promise<void>>();
-  private readonly waiting: Array<() => void> = [];
-  private running = 0;
+  private readonly deliveries = new Map<number, Promise<Delivery | NotDelivered>>();
+  private readonly reading = new Lane(MAX_READINGS);
+  private readonly delivering = new Lane(MAX_DELIVERIES);
 
   constructor(private readonly o: SpaceReaderOptions) {}
 
@@ -69,7 +104,8 @@ export class SpaceReader {
   read(sourceId: number): Promise<void> {
     const before = this.readings.get(sourceId);
     if (before) return before;
-    const reading = this.inTurn(() => this.readSource(sourceId))
+    const reading = this.reading
+      .run(() => this.readSource(sourceId))
       .catch((e: unknown) => {
         this.o.log?.(
           JSON.stringify({ spaceReadingError: { source: sourceId, message: (e as Error).message } }),
@@ -94,16 +130,74 @@ export class SpaceReader {
     await Promise.all(rows.map((r) => this.read(r.id)));
   }
 
-  private async inTurn(read: () => Promise<void>): Promise<void> {
-    if (this.running >= MAX_READINGS) await new Promise<void>((go) => this.waiting.push(go));
-    else this.running++;
+  /**
+   * The files of an extension, read in its repository at this very moment: this server keeps none. The host
+   * is asked again whether the space may still read that repository, and what is given is exactly what the
+   * security check has gone through and the space shows. People who ask at the same time share one reading.
+   * Whether someone may have the extension is for the caller to say, before and after.
+   */
+  deliver(extensionId: number): Promise<Delivery | NotDelivered> {
+    const before = this.deliveries.get(extensionId);
+    if (before) return before;
+    const delivery = this.delivering
+      .run(() => this.fetchExtension(extensionId))
+      .finally(() => this.deliveries.delete(extensionId));
+    this.deliveries.set(extensionId, delivery);
+    return delivery;
+  }
+
+  private async fetchExtension(extensionId: number): Promise<Delivery | NotDelivered> {
+    const { db } = this.o;
+    const known = db
+      .prepare(
+        'SELECT r.* FROM space_repositories r JOIN space_extensions e ON e.repository_id = r.id WHERE e.id = ?',
+      )
+      .get(extensionId) as SpaceRepositoryRow | undefined;
+    const source = known && this.source(known.source_id);
+    if (!known || !source) return 'gone';
+    const key = this.o.secrets.open(source.sealed_key, keyPurpose(source));
+    if (key === undefined) throw new SourceError('KEY_LOST', 'the key of this repository cannot be opened');
+    if (!this.isStillManaged(source))
+      throw new SourceError(
+        'PERSON_LOST',
+        'the person who linked this repository no longer manages the space',
+      );
+    let repository: HostRepository | undefined;
     try {
-      await read();
-    } finally {
-      const next = this.waiting.shift();
-      if (next) next();
-      else this.running--;
+      const listing: Listing & Partial<GitHubListing> = await this.list(source, key, known.path);
+      if (listing.key.canWrite) throw new SourceError('KEY_CAN_WRITE', 'the key could change the repository');
+      repository = listing.repositories.find(
+        (r) => r.path === known.path && (r.id ?? null) === known.host_id,
+      );
+      if (!repository)
+        throw listing.refused?.includes(known.path)
+          ? new SourceError('PERSON_LOST', 'the person who linked this repository no longer administers it')
+          : new SourceError('SOURCE_NOT_FOUND', 'the repository is no longer there, or has another name');
+    } catch (e) {
+      // What the space shows is no longer true: it is read again, which also says why to its administrators.
+      if (e instanceof SourceError && !PASSING.has(e.code)) void this.read(source.id);
+      throw e;
     }
+    return this.withCopy(source, repository, key, async (git, work) => {
+      const { commit, files } = await git.list();
+      const name = path.posix.basename(known.path);
+      // Something has changed there since the last reading: it goes through the security check first.
+      if (commit !== known.commit_sha || known.reader !== READER || known.problem)
+        this.save(source, repository, { commit, found: await findExtensions(git, files, name, work) });
+      if (!this.isCurrent(source))
+        throw new SourceError('SOURCE_NOT_FOUND', 'this repository is no longer linked');
+      const e = db.prepare('SELECT * FROM space_extensions WHERE id = ?').get(extensionId) as
+        SpaceExtensionRow | undefined;
+      const folder = e && candidates(files).find((c) => c.folder === e.folder);
+      if (!folder) return 'gone';
+      if (e.scan_blocked === 1) return 'blocked';
+      const read = await readCandidate(folder, await git.read(folder.files), name, work);
+      if (read?.extension.fingerprint !== e.fingerprint)
+        throw new SourceError('REPOSITORY_UNREADABLE', 'the repository changed while it was being read');
+      if (read.extension.blocked) return 'blocked';
+      if (read.files.reduce((sum, f) => sum + f.bytes.length, 0) > MAX_DELIVERY_BYTES) return 'too-large';
+      return { commit, fingerprint: e.fingerprint, files: read.files };
+    });
   }
 
   private source(id: number): SpaceSourceRow | undefined {
@@ -316,27 +410,42 @@ export class SpaceReader {
     before: SpaceRepositoryRow | undefined,
     key: string,
   ): Promise<void> {
+    try {
+      await this.withCopy(source, repository, key, async (git, work) => {
+        const head = await git.head();
+        const same = before && head === before.commit_sha && before.reader === READER && !before.problem;
+        let found: Findings = { extensions: [], unread: [], truncated: false };
+        let commit: string | null = head ?? null;
+        if (head && !same) {
+          const list = await git.list();
+          commit = list.commit;
+          found = await findExtensions(git, list.files, path.posix.basename(repository.path), work);
+        }
+        this.save(source, repository, { commit, ...(same ? {} : { found }) });
+      });
+    } catch (e) {
+      // What was found before stays: a passing failure does not empty the space.
+      this.save(source, repository, { problem: problemOf(e) });
+    }
+  }
+
+  /** Opens a repository, in a folder that is erased as soon as `read` is over. */
+  private async withCopy<T>(
+    source: SpaceSourceRow,
+    repository: HostRepository,
+    key: string,
+    read: (git: PrivateRepository, work: string) => Promise<T>,
+  ): Promise<T> {
     await mkdir(this.o.workDir, { recursive: true });
     const work = await mkdtemp(path.join(this.o.workDir, COPY));
     try {
       const dir = path.join(work, 'git');
       await mkdir(dir);
-      const { rules, limits } = this.o;
       const authorization = await this.authorization(source, key, repository);
-      const git = await PrivateRepository.open(repository.cloneUrl, authorization, dir, rules, limits);
-      const head = await git.head();
-      const same = before && head === before.commit_sha && before.reader === READER && !before.problem;
-      let found: Findings = { extensions: [], unread: [], truncated: false };
-      let commit: string | null = head ?? null;
-      if (head && !same) {
-        const list = await git.list();
-        commit = list.commit;
-        found = await findExtensions(git, list.files, path.posix.basename(repository.path), work);
-      }
-      this.save(source, repository, { commit, ...(same ? {} : { found }) });
-    } catch (e) {
-      // What was found before stays: a passing failure does not empty the space.
-      this.save(source, repository, { problem: problemOf(e) });
+      return await read(
+        await PrivateRepository.open(repository.cloneUrl, authorization, dir, this.o.rules, this.o.limits),
+        work,
+      );
     } finally {
       await rm(work, { recursive: true, force: true });
     }
