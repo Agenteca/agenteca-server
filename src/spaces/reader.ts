@@ -15,6 +15,8 @@ export interface SpaceReaderOptions {
   workDir: string;
   rules?: NetworkRules;
   limits?: CopyLimits;
+  /** Repositories read in one source. */
+  maxRepositories?: number;
   log?: (line: string) => void;
 }
 
@@ -105,7 +107,7 @@ export class SpaceReader {
     if (key === undefined) return failed('KEY_LOST');
     let listing;
     try {
-      listing = await listRepositories(source, key, this.o.rules);
+      listing = await listRepositories(source, key, this.o.rules, this.o.maxRepositories);
     } catch (e) {
       return failed(problemOf(e));
     }
@@ -118,9 +120,12 @@ export class SpaceReader {
       .all(id) as SpaceRepositoryRow[];
     const paths = new Set(listing.repositories.map((r) => r.path));
     // Gone from the group, or no longer shown to the key: its extensions go too.
-    if (!listing.truncated)
-      for (const r of known)
-        if (!paths.has(r.path)) db.prepare('DELETE FROM space_repositories WHERE id = ?').run(r.id);
+    for (const r of known) {
+      if (paths.has(r.path)) continue;
+      // A group too large to be read whole: it may only be beyond what was listed.
+      if (listing.truncated && (await this.isStillSeen(source, r.path, key))) continue;
+      db.prepare('DELETE FROM space_repositories WHERE id = ?').run(r.id);
+    }
     for (const repository of listing.repositories) {
       // Unlinked meanwhile, or given another key: this reading no longer has a reason to be.
       if (this.source(id)?.sealed_key !== source.sealed_key) return;
@@ -132,6 +137,16 @@ export class SpaceReader {
       new Date().toISOString(),
       id,
     );
+  }
+
+  /** Whether the key still sees one repository. A host that does not answer does not make it gone. */
+  private async isStillSeen(source: SpaceSourceRow, path: string, key: string): Promise<boolean> {
+    try {
+      const { repositories } = await listRepositories({ ...source, path }, key, this.o.rules);
+      return repositories.some((r) => r.path === path);
+    } catch (e) {
+      return problemOf(e) !== 'SOURCE_NOT_FOUND';
+    }
   }
 
   private async readRepository(
@@ -156,32 +171,33 @@ export class SpaceReader {
         commit = list.commit;
         found = await findExtensions(git, list.files, path.posix.basename(repository.path), work);
       }
-      this.save(source.id, repository, { commit, ...(same ? {} : { found }) });
+      this.save(source, repository, { commit, ...(same ? {} : { found }) });
     } catch (e) {
       // What was found before stays: a passing failure does not empty the space.
-      this.save(source.id, repository, { problem: problemOf(e) });
+      this.save(source, repository, { problem: problemOf(e) });
     } finally {
       await rm(work, { recursive: true, force: true });
     }
   }
 
   private save(
-    sourceId: number,
+    before: SpaceSourceRow,
     repository: HostRepository,
     result: { commit?: string | null; found?: Findings; problem?: SourceProblem },
   ): void {
     const { db } = this.o;
     const now = new Date().toISOString();
     db.transaction(() => {
-      const source = this.source(sourceId);
-      if (!source) return;
+      const source = this.source(before.id);
+      // Unlinked, or given another key, while this repository was read. No two sealed keys are the same.
+      if (source?.sealed_key !== before.sealed_key) return;
       const { id } = db
         .prepare(
           `INSERT INTO space_repositories (source_id, path, web_url, problem, read_at) VALUES (@source, @path, @url, @problem, @now)
            ON CONFLICT (source_id, path) DO UPDATE SET web_url = @url, problem = @problem, read_at = @now RETURNING id`,
         )
         .get({
-          source: sourceId,
+          source: source.id,
           path: repository.path,
           url: repository.webUrl,
           problem: result.problem ?? null,

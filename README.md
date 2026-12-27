@@ -143,8 +143,10 @@ A space shows the people of a company the extensions that its own GitLab or Bitb
 
 - An administrator of the space links a repository or a whole group with a **reading key** made on GitLab or Bitbucket. The key is tried first, and refused when the host says that it could write. It is kept encrypted (AES-256-GCM) and never given back, not even in part.
 - The repositories are read when they are linked, every `AGENTECA_REFRESH_HOURS` hours, and on demand. The copy is erased after each reading: the database keeps the names, the descriptions, the list of the files and what the security check found, never their text.
-- What is found is seen by the administrators of the space only, until they show it to everyone. What the security check blocks is never shown.
-- People join with an invitation link that works once, for seven days. Only its fingerprint is kept.
+- What is found is seen by the administrators of the space only, until they show it to everyone. What the security check blocks is never shown, and cannot be marked as shown in advance.
+- People join with an invitation link that works once, for seven days. Only its fingerprint is kept. The links that someone made stop working when that person is no longer an administrator of the space.
+- Two roles, and nothing finer yet: everything that is shown is shown to everyone in the space.
+- Every change of who sees or manages what is in the audit log.
 - Reading from a session or an API token; managing a space from a session only.
 - Limits: 3 spaces per account, 20 linked addresses, 300 repositories per address, 200 extensions per repository, 500 people.
 - The server only calls public addresses over HTTPS, checked again at each connection, unless `AGENTECA_SPACES_PRIVATE_NETWORK` is set.

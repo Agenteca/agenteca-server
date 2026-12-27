@@ -7663,10 +7663,15 @@
                   "properties": {
                     "changed": {
                       "type": "integer"
+                    },
+                    "blocked": {
+                      "type": "integer",
+                      "description": "Those that the security check blocks: they stay hidden, even once corrected."
                     }
                   },
                   "required": [
-                    "changed"
+                    "changed",
+                    "blocked"
                   ]
                 }
               }

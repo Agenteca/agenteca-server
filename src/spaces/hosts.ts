@@ -149,13 +149,14 @@ export async function listRepositories(
   address: SourceAddress,
   key: string,
   rules: NetworkRules = {},
+  max = MAX_REPOSITORIES,
 ): Promise<Listing> {
-  if (address.kind === 'gitlab') return listGitLab(address, key, rules);
-  if (address.kind === 'bitbucket') return listBitbucket(address, key, rules);
-  return listBitbucketServer(address, key, rules);
+  if (address.kind === 'gitlab') return listGitLab(address, key, rules, max);
+  if (address.kind === 'bitbucket') return listBitbucket(address, key, rules, max);
+  return listBitbucketServer(address, key, rules, max);
 }
 
-async function listGitLab(a: SourceAddress, key: string, rules: NetworkRules): Promise<Listing> {
+async function listGitLab(a: SourceAddress, key: string, rules: NetworkRules, max: number): Promise<Listing> {
   const host = new URL(a.base).host;
   const headers = { 'private-token': key };
   const get = (path: string) => getJson(new URL(`${a.base}/api/v4/${path}`), headers, rules);
@@ -206,8 +207,8 @@ async function listGitLab(a: SourceAddress, key: string, rules: NetworkRules): P
     repositories.push(...list(answer.body).flatMap(repository));
     const next = answer.headers['x-next-page'];
     if (typeof next !== 'string' || !/^\d+$/.test(next) || Number(next) <= Number(page))
-      return { ...cut(repositories), key: info };
-    if (repositories.length > MAX_REPOSITORIES) return { ...cut(repositories), key: info };
+      return { ...cut(repositories, max), key: info };
+    if (repositories.length > max) return { ...cut(repositories, max), key: info };
     page = next;
   }
 }
@@ -216,7 +217,12 @@ async function listGitLab(a: SourceAddress, key: string, rules: NetworkRules): P
 const BITBUCKET_READS =
   /^(?:(?:repository|project|pullrequest|account|email|team|issue|wiki|snippet|pipeline|runner|test)|read:[\w-]+:bitbucket)$/;
 
-async function listBitbucket(a: SourceAddress, key: string, rules: NetworkRules): Promise<Listing> {
+async function listBitbucket(
+  a: SourceAddress,
+  key: string,
+  rules: NetworkRules,
+  max: number,
+): Promise<Listing> {
   const { api } = rules.bitbucket ?? BITBUCKET;
   const host = new URL(a.base).host;
   const headers = { authorization: `Bearer ${key}` };
@@ -252,7 +258,7 @@ async function listBitbucket(a: SourceAddress, key: string, rules: NetworkRules)
     const body = answer.body as Record<string, unknown>;
     repositories.push(...list(body.values).flatMap(repository));
     const next = text(body.next);
-    if (!next || repositories.length > MAX_REPOSITORIES) return { ...cut(repositories), key: info };
+    if (!next || repositories.length > max) return { ...cut(repositories, max), key: info };
     url = new URL(next);
     // The key only goes where it was meant to.
     if (url.origin !== first.origin || url.pathname !== first.pathname)
@@ -260,7 +266,12 @@ async function listBitbucket(a: SourceAddress, key: string, rules: NetworkRules)
   }
 }
 
-async function listBitbucketServer(a: SourceAddress, key: string, rules: NetworkRules): Promise<Listing> {
+async function listBitbucketServer(
+  a: SourceAddress,
+  key: string,
+  rules: NetworkRules,
+  max: number,
+): Promise<Listing> {
   const host = new URL(a.base).host;
   const [project, slug] = a.path.split('/') as [string, string?];
   const api = `${a.base}/rest/api/1.0/projects/${encodeURIComponent(project)}/repos`;
@@ -292,15 +303,12 @@ async function listBitbucketServer(a: SourceAddress, key: string, rules: Network
     const body = answer.body as Record<string, unknown>;
     repositories.push(...list(body.values).flatMap(repository));
     const next = Number(body.nextPageStart);
-    if (body.isLastPage !== false || !(next > start) || repositories.length > MAX_REPOSITORIES)
-      return { ...cut(repositories), key: info };
+    if (body.isLastPage !== false || !(next > start) || repositories.length > max)
+      return { ...cut(repositories, max), key: info };
     start = next;
   }
 }
 
-function cut(repositories: HostRepository[]): Pick<Listing, 'repositories' | 'truncated'> {
-  return {
-    repositories: repositories.slice(0, MAX_REPOSITORIES),
-    truncated: repositories.length > MAX_REPOSITORIES,
-  };
+function cut(repositories: HostRepository[], max: number): Pick<Listing, 'repositories' | 'truncated'> {
+  return { repositories: repositories.slice(0, max), truncated: repositories.length > max };
 }

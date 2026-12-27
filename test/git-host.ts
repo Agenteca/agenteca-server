@@ -16,6 +16,8 @@ export interface FakeHost {
   keys: Map<string, FakeKey>;
   /** Every request received: method, address, and the key it came with. */
   seen: Array<{ url: string; key: string | undefined }>;
+  /** Makes a request wait, to look at what happens meanwhile. */
+  hold?: ((url: string) => Promise<void> | undefined) | undefined;
   close(): Promise<void>;
 }
 
@@ -28,6 +30,9 @@ export async function fakeHost(port = 0): Promise<FakeHost> {
   const keys = new Map<string, FakeKey>();
   const seen: FakeHost['seen'] = [];
   const server = http.createServer((req, res) => {
+    void Promise.resolve(host.hold?.(req.url!)).then(() => answer(req, res));
+  });
+  const answer = (req: http.IncomingMessage, res: http.ServerResponse): void => {
     const url = new URL(req.url!, 'http://host');
     const auth = req.headers.authorization ?? '';
     const basic = /^Basic (.+)$/.exec(auth)?.[1];
@@ -151,9 +156,9 @@ export async function fakeHost(port = 0): Promise<FakeHost> {
       res.writeHead(status, Object.fromEntries(headers)).end(all.subarray(end + 4));
     });
     return undefined;
-  });
+  };
   await new Promise<void>((done) => server.listen(port, '127.0.0.1', done));
-  return {
+  const host: FakeHost = {
     url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
     repositories,
     keys,
@@ -164,4 +169,5 @@ export async function fakeHost(port = 0): Promise<FakeHost> {
         server.closeAllConnections();
       }),
   };
+  return host;
 }

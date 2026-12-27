@@ -264,9 +264,11 @@ export const MIGRATIONS: string[] = [
   `,
   // 14: Private spaces of companies: the repositories they link, the extensions found in them, their
   // people. Kept apart from the catalogs: no route of the public catalog reads these tables.
+  // AUTOINCREMENT: the number of something deleted is never given to something else, which a reading
+  // under way or a page left open would take for it.
   `
   CREATE TABLE spaces (
-    id INTEGER PRIMARY KEY,
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
     slug TEXT NOT NULL UNIQUE,
     name TEXT NOT NULL,
     created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
@@ -281,7 +283,7 @@ export const MIGRATIONS: string[] = [
   );
   CREATE INDEX idx_space_members_user ON space_members(user_id);
   CREATE TABLE space_invitations (
-    id INTEGER PRIMARY KEY,
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
     space_id INTEGER NOT NULL REFERENCES spaces(id) ON DELETE CASCADE,
     token_hash TEXT NOT NULL UNIQUE,
     role TEXT NOT NULL CHECK (role IN ('admin','member')),
@@ -291,7 +293,7 @@ export const MIGRATIONS: string[] = [
     expires_at TEXT NOT NULL
   );
   CREATE TABLE space_sources (
-    id INTEGER PRIMARY KEY,
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
     space_id INTEGER NOT NULL REFERENCES spaces(id) ON DELETE CASCADE,
     kind TEXT NOT NULL,
     base TEXT NOT NULL,
@@ -307,7 +309,7 @@ export const MIGRATIONS: string[] = [
     UNIQUE (space_id, base, path)
   );
   CREATE TABLE space_repositories (
-    id INTEGER PRIMARY KEY,
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
     source_id INTEGER NOT NULL REFERENCES space_sources(id) ON DELETE CASCADE,
     path TEXT NOT NULL,
     web_url TEXT NOT NULL,
@@ -320,7 +322,7 @@ export const MIGRATIONS: string[] = [
     UNIQUE (source_id, path)
   );
   CREATE TABLE space_extensions (
-    id INTEGER PRIMARY KEY,
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
     repository_id INTEGER NOT NULL REFERENCES space_repositories(id) ON DELETE CASCADE,
     folder TEXT NOT NULL,
     name TEXT NOT NULL,

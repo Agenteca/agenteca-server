@@ -504,7 +504,131 @@ describe('who can do what', () => {
       token: carol,
       body: { ids: [s.extension], shown: false },
     });
-    expect(r.body).toEqual({ changed: 0 });
+    expect(r.body).toEqual({ changed: 0, blocked: 0 });
+  });
+
+  it('gives nothing to a space from the reading that another one had started', async () => {
+    await add('acme/sales', { 'skills/zebra-quote/SKILL.md': skill('zebra-quote') });
+    await add('globex/tools', { 'skills/ours/SKILL.md': skill('ours') });
+    const [slug, other] = [await createSpace(), await createSpace(bob, 'Globex')];
+    let release = (): void => undefined;
+    const held = new Promise<void>((go) => (release = go));
+    const started = new Promise<void>((go) => {
+      host.hold = (url) => {
+        if (!url.startsWith('/acme/sales.git')) return undefined;
+        go();
+        return held;
+      };
+    });
+    const first = (await link(slug)).body.id as number;
+    const reading = options.reader.read(first);
+    await started;
+    // Unlinked while it is read; then someone else links theirs.
+    await h.call('DELETE', `/api/v1/spaces/${slug}/sources/${first}`, { token: alice });
+    const second = (await link(other, { address: `${host.url}/globex`, showNew: true }, bob)).body
+      .id as number;
+    release();
+    await reading;
+    expect((await extensions(other, bob)).map((e) => e.name)).not.toContain('zebra-quote');
+    await options.reader.read(second);
+    expect((await extensions(other, bob)).map((e) => e.name)).toEqual(['ours']);
+  });
+
+  it('never gives a number again: an open page cannot act on something else', async () => {
+    const dir = await add('acme/sales', { 'skills/old/SKILL.md': skill('old') });
+    const slug = await createSpace();
+    const id = await linked(slug);
+    const [old] = await extensions(slug);
+    await git(['rm', '-rq', 'skills/old'], { cwd: dir });
+    await commit(dir, { 'skills/confidential/SKILL.md': skill('confidential') });
+    await options.reader.read(id);
+    const r = await h.call('PATCH', `/api/v1/spaces/${slug}/extensions`, {
+      token: alice,
+      body: { ids: [old.id], shown: true },
+    });
+    expect(r.body).toMatchObject({ changed: 0 });
+    expect((await extensions(slug)).map((e) => [e.name, e.shown])).toEqual([['confidential', false]]);
+    const first = await invite(slug);
+    const row = () => h.db.prepare('SELECT MAX(id) AS id FROM space_invitations').get() as { id: number };
+    const before = row().id;
+    expect((await join(first, bob)).status).toBe(200);
+    await invite(slug);
+    expect(row().id).toBeGreaterThan(before);
+  });
+
+  it('withdraws the invitations of an administrator who no longer is one', async () => {
+    const slug = await createSpace();
+    await join(await invite(slug, 'admin'), bob);
+    const byBob = await invite(slug, 'admin', bob);
+    const byAlice = await invite(slug);
+    await h.call('PATCH', `/api/v1/spaces/${slug}/members/${ids.bob}`, {
+      token: alice,
+      body: { role: 'member' },
+    });
+    // With it, a second account of the same person would be an administrator again.
+    expect((await join(byBob, carol)).body.error?.code).toBe('INVITATION_INVALID');
+    expect((await join(byAlice, carol)).body).toMatchObject({ role: 'member' });
+  });
+
+  it('shows what the security check blocks only after a new decision', async () => {
+    const dir = await add('acme/bad', {
+      'skills/trap/SKILL.md': `${skill('trap')}\nSee\u202e this\u2066 hidden\u{E0041}\u{E0042} text.\n`,
+      'skills/fine/SKILL.md': skill('fine'),
+    });
+    const slug = await createSpace();
+    const id = await linked(slug);
+    await join(await invite(slug), bob);
+    const r = await h.call('PATCH', `/api/v1/spaces/${slug}/extensions`, {
+      token: alice,
+      body: { ids: (await extensions(slug)).map((e) => e.id), shown: true },
+    });
+    expect(r.body).toEqual({ changed: 1, blocked: 1 });
+    await commit(dir, { 'skills/trap/SKILL.md': skill('trap') });
+    await options.reader.read(id);
+    expect((await extensions(slug)).map((e) => [e.name, e.scan, e.shown])).toEqual([
+      ['fine', 'clean', true],
+      ['trap', 'clean', false],
+    ]);
+    expect((await extensions(slug, bob)).map((e) => e.name)).toEqual(['fine']);
+  });
+
+  it('forgets a repository that the key no longer sees, even in a group too large to be read whole', async () => {
+    for (const name of ['a', 'b', 'c'])
+      await add(`acme/${name}`, { [`skills/${name}/SKILL.md`]: skill(name) });
+    const reader = (maxRepositories: number) =>
+      new SpaceReader({
+        ...{ db: h.db, secrets: options.secrets, rules: options.rules! },
+        workDir,
+        maxRepositories,
+      });
+    const slug = await createSpace();
+    const id = await linked(slug);
+    expect((await extensions(slug)).map((e) => e.name)).toEqual(['a', 'b', 'c']);
+    host.repositories.delete('acme/b');
+    await reader(1).read(id);
+    // `c` is beyond what is read, and still there; `b` is gone.
+    expect((await extensions(slug)).map((e) => e.name)).toEqual(['a', 'c']);
+  });
+
+  it('writes in the journal every change of who sees what', async () => {
+    const s = await filled();
+    audits.length = 0;
+    await h.call('PATCH', `/api/v1/spaces/${s.slug}/sources/${s.source}`, {
+      token: alice,
+      body: { showNew: false },
+    });
+    await h.call('PATCH', `/api/v1/spaces/${s.slug}/extensions`, {
+      token: alice,
+      body: { ids: [s.extension, 999], shown: false },
+    });
+    // Already in the space: nothing happens, nothing is said to have happened.
+    await join(await invite(s.slug, 'admin'), bob);
+    const events = audits.map((a) => JSON.parse(a) as { action: string; details?: unknown });
+    expect(events.map((e) => [e.action, e.details])).toEqual([
+      ['space.source.sharing', { source: `${host.url}/acme`, showNew: false }],
+      ['space.extensions.show', { shown: false, ids: [s.extension] }],
+      ['space.invite', { role: 'admin' }],
+    ]);
   });
 
   it('shows nothing of a space anywhere in the public catalog', async () => {

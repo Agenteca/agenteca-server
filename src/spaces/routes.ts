@@ -557,7 +557,15 @@ export function mountSpaces(app: OpenAPIHono<Env>, { db, spaces, currentUser, au
         ...body(z.object({ ids: z.array(z.number().int().positive()).min(1).max(5000), shown: z.boolean() })),
       },
       responses: {
-        200: json(z.object({ changed: z.number().int() }), 'Extensions changed'),
+        200: json(
+          z.object({
+            changed: z.number().int(),
+            blocked: z.number().int().openapi({
+              description: 'Those that the security check blocks: they stay hidden, even once corrected.',
+            }),
+          }),
+          'Extensions changed',
+        ),
         400: errors[400],
         ...refusals,
       },
@@ -565,16 +573,22 @@ export function mountSpaces(app: OpenAPIHono<Env>, { db, spaces, currentUser, au
     (c) => {
       const { space } = managed(c, c.req.valid('param').slug, 'space.extensions.show');
       const { ids, shown } = c.req.valid('json');
-      const write = db.prepare(
-        `UPDATE space_extensions SET shown = ? WHERE id = ? AND shown != ? AND repository_id IN (
-           SELECT r.id FROM space_repositories r JOIN space_sources s ON s.id = r.source_id WHERE s.space_id = ?)`,
-      );
+      const found = db.prepare(`SELECT e.id, e.shown, e.scan_blocked ${FROM_SPACE} AND e.id = ?`);
+      const write = db.prepare('UPDATE space_extensions SET shown = ? WHERE id = ?');
       const value = shown ? 1 : 0;
-      const changed = db.transaction(() =>
-        ids.reduce((sum, one) => sum + write.run(value, one, value, space.id).changes, 0),
-      )();
-      audit(c, 'space.extensions.show', 'success', space.slug, { shown, changed });
-      return c.json({ changed }, 200);
+      const { changed, blocked } = db.transaction(() => {
+        const rows = [...new Set(ids)]
+          .map((one) => found.get(space.id, one) as Pick<SpaceExtensionRow, 'id' | 'shown' | 'scan_blocked'>)
+          .filter(Boolean);
+        // Showing one that is blocked would only take effect later, once its files have changed.
+        const free = shown ? rows.filter((e) => e.scan_blocked === 0) : rows;
+        const changed = free.filter((e) => e.shown !== value).map((e) => e.id);
+        for (const one of changed) write.run(value, one);
+        return { changed, blocked: rows.length - free.length };
+      })();
+      if (changed.length > 0)
+        audit(c, 'space.extensions.show', 'success', space.slug, { shown, ids: changed });
+      return c.json({ changed: changed.length, blocked }, 200);
     },
   );
 
@@ -657,19 +671,22 @@ export function mountSpaces(app: OpenAPIHono<Env>, { db, spaces, currentUser, au
       } catch (e) {
         return refused(e);
       }
-      const known = () =>
-        db
-          .prepare('SELECT 1 FROM space_sources WHERE space_id = ? AND base = ? AND path = ?')
-          .get(space.id, source.base, source.path);
-      const taken = new HttpError(409, 'SOURCE_EXISTS', 'this address is already linked to the space');
-      if (known()) throw taken;
-      if (count('SELECT COUNT(*) AS n FROM space_sources WHERE space_id = ?', space.id) >= MAX_SOURCES)
-        throw new HttpError(409, 'TOO_MANY_SOURCES', `a space links ${MAX_SOURCES} addresses at most`);
+      const assertRoom = (): void => {
+        if (
+          db
+            .prepare('SELECT 1 FROM space_sources WHERE space_id = ? AND base = ? AND path = ?')
+            .get(space.id, source.base, source.path)
+        )
+          throw new HttpError(409, 'SOURCE_EXISTS', 'this address is already linked to the space');
+        if (count('SELECT COUNT(*) AS n FROM space_sources WHERE space_id = ?', space.id) >= MAX_SOURCES)
+          throw new HttpError(409, 'TOO_MANY_SOURCES', `a space links ${MAX_SOURCES} addresses at most`);
+      };
+      assertRoom();
       takeCheck(user);
       const info = await checkKey(source, key);
-      // The space can have changed while its host was answering.
+      // The space, and the rights of this person in it, can have changed while the host was answering.
       managed(c, space.slug, 'space.source.add');
-      if (known()) throw taken;
+      assertRoom();
       const row = db
         .prepare(
           `INSERT INTO space_sources (space_id, kind, base, path, sealed_key, show_new, created_at)
@@ -685,7 +702,7 @@ export function mountSpaces(app: OpenAPIHono<Env>, { db, spaces, currentUser, au
           new Date().toISOString(),
         ) as SpaceSourceRow;
       saveKeyInfo(db, row.id, info);
-      audit(c, 'space.source.add', 'success', space.slug, { source: sourceUrl(source) });
+      audit(c, 'space.source.add', 'success', space.slug, { source: sourceUrl(source), showNew });
       void reader.read(row.id);
       return c.json(sourceDto(sourceOf(space, row.id)), 201);
     },
@@ -720,6 +737,7 @@ export function mountSpaces(app: OpenAPIHono<Env>, { db, spaces, currentUser, au
         takeCheck(user);
         const info = await checkKey(source, key);
         managed(c, space.slug, 'space.source.update');
+        sourceOf(space, source.id);
         db.prepare('UPDATE space_sources SET sealed_key = ?, problem = NULL WHERE id = ?').run(
           secrets.seal(key, keyPurpose(source)),
           source.id,
@@ -728,8 +746,10 @@ export function mountSpaces(app: OpenAPIHono<Env>, { db, spaces, currentUser, au
         audit(c, 'space.source.key', 'success', space.slug, { source: sourceUrl(source) });
         void reader.readAgain(source.id);
       }
-      if (showNew !== undefined)
+      if (showNew !== undefined) {
         db.prepare('UPDATE space_sources SET show_new = ? WHERE id = ?').run(showNew ? 1 : 0, source.id);
+        audit(c, 'space.source.sharing', 'success', space.slug, { source: sourceUrl(source), showNew });
+      }
       return c.json(sourceDto(sourceOf(space, source.id)), 200);
     },
   );
@@ -820,6 +840,11 @@ export function mountSpaces(app: OpenAPIHono<Env>, { db, spaces, currentUser, au
     },
   );
 
+  /** The links this person made and that nobody has used yet: they would let them back in. */
+  const forgetInvitationsBy = (space: SpaceRow, userId: number): void =>
+    void db
+      .prepare('DELETE FROM space_invitations WHERE space_id = ? AND created_by = ?')
+      .run(space.id, userId);
   const memberOf = (space: SpaceRow, userId: number): SpaceRole => {
     const role = roleIn(space.id, userId);
     if (!role) throw new HttpError(404, 'NOT_FOUND', 'this person is not in the space');
@@ -845,11 +870,14 @@ export function mountSpaces(app: OpenAPIHono<Env>, { db, spaces, currentUser, au
       const { role } = c.req.valid('json');
       memberOf(space, params.userId);
       if (role !== 'admin') assertAnotherAdmin(space, params.userId);
-      db.prepare('UPDATE space_members SET role = ? WHERE space_id = ? AND user_id = ?').run(
-        role,
-        space.id,
-        params.userId,
-      );
+      db.transaction(() => {
+        db.prepare('UPDATE space_members SET role = ? WHERE space_id = ? AND user_id = ?').run(
+          role,
+          space.id,
+          params.userId,
+        );
+        if (role !== 'admin') forgetInvitationsBy(space, params.userId);
+      })();
       audit(c, 'space.member.role', 'success', space.slug, { userId: params.userId, role });
       return c.json({ ok: true as const }, 200);
     },
@@ -878,11 +906,7 @@ export function mountSpaces(app: OpenAPIHono<Env>, { db, spaces, currentUser, au
           own.space.id,
           params.userId,
         );
-        // The links this person made and that nobody has used yet.
-        db.prepare('DELETE FROM space_invitations WHERE space_id = ? AND created_by = ?').run(
-          own.space.id,
-          params.userId,
-        );
+        forgetInvitationsBy(own.space, params.userId);
       })();
       audit(c, 'space.member.remove', 'success', own.space.slug, { userId: params.userId });
       return c.json({ ok: true as const }, 200);
@@ -1042,12 +1066,12 @@ export function mountSpaces(app: OpenAPIHono<Env>, { db, spaces, currentUser, au
       enabled();
       const user = currentUser(c);
       requireSession(c);
-      const { space, role } = db.transaction(() => {
+      const { space, role, joined } = db.transaction(() => {
         const invitation = openInvitation(c.req.valid('json').token);
         if (!invitation) throw gone();
         const before = roleIn(invitation.space_id, user.id);
         // Opened by the person who made it, or by a member: it stays for the one it is for.
-        if (before) return { space: invitation.space, role: before };
+        if (before) return { space: invitation.space, role: before, joined: false };
         if (
           count('SELECT COUNT(*) AS n FROM space_members WHERE space_id = ?', invitation.space_id) >=
           MAX_MEMBERS
@@ -1060,9 +1084,9 @@ export function mountSpaces(app: OpenAPIHono<Env>, { db, spaces, currentUser, au
           now(),
         );
         db.prepare('DELETE FROM space_invitations WHERE id = ?').run(invitation.id);
-        return { space: invitation.space, role: invitation.role };
+        return { space: invitation.space, role: invitation.role, joined: true };
       })();
-      audit(c, 'space.join', 'success', space.slug, { role });
+      if (joined) audit(c, 'space.join', 'success', space.slug, { role });
       return c.json(spaceDto(space, role), 200);
     },
   );
