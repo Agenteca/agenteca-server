@@ -87,6 +87,20 @@ describe('administrator given by a GitHub login', () => {
 });
 
 describe('what is sent and read', () => {
+  it('refuses what is not JSON as the fault of the caller, not of the server', async () => {
+    const h = await harness();
+    const send = (type: string, raw: string) =>
+      h.call('POST', '/api/v1/auth/login', { raw, headers: { 'content-type': type } });
+    for (const [type, raw, status] of [
+      ['application/json', '{', 400],
+      ['text/plain', 'x', 415],
+      ['application/x-www-form-urlencoded', 'a=b', 415],
+    ] as const) {
+      const answer = await send(type, raw);
+      expect([answer.status, answer.body.error?.code], type).toEqual([status, 'VALIDATION']);
+    }
+  });
+
   it('refuses a large request, sooner when it comes from no one in particular', async () => {
     const h = await harness();
     const send = (kb: number, token?: string) =>

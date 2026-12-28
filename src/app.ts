@@ -5,6 +5,7 @@ import { OPENCODE_HUB_SKILL } from './opencode-skill.js';
 import { badgeSvg, packageBadge } from './badge.js';
 import { qualityOf } from './quality.js';
 import { bodyLimit } from 'hono/body-limit';
+import { HTTPException } from 'hono/http-exception';
 import { Memory } from './memory.js';
 import { isPartial, keeper, type Match, matchDoc, parseQuery, type ReadyDoc, readyDoc } from './search.js';
 import { network, Throttle } from './throttle.js';
@@ -541,6 +542,9 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
       return c.json({ error: { code: err.code, message: err.message } }, err.status);
     if (err instanceof IndexError)
       return c.json({ error: { code: err.code, message: err.message } }, err.status as 409 | 422);
+    // The library refused the request before its route: not JSON, or another type than the one expected.
+    if (err instanceof HTTPException && err.status < 500)
+      return c.json({ error: { code: 'VALIDATION', message: err.message } }, err.status);
     process.stderr.write(`${err.stack ?? err.message}\n`);
     return c.json({ error: { code: 'INTERNAL', message: 'internal error' } }, 500);
   });

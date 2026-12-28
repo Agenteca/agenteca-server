@@ -11,6 +11,7 @@ This project follows [Semantic Versioning](https://semver.org/) and the
 
 ### Fixed
 
+- A request that is not JSON, or of another type than the one expected, is answered 400 or 415 (`VALIDATION`) instead of 500, and no longer fills the logs.
 - A package in a GitLab subgroup, in Azure DevOps or on a Bitbucket server can be added: the address was cut after two names. Its source is kept in a form that says where the repository ends.
 
 ### Changed
