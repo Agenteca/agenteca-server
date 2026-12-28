@@ -23,6 +23,29 @@
       }
     },
     "schemas": {
+      "Error": {
+        "type": "object",
+        "properties": {
+          "error": {
+            "type": "object",
+            "properties": {
+              "code": {
+                "type": "string"
+              },
+              "message": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code",
+              "message"
+            ]
+          }
+        },
+        "required": [
+          "error"
+        ]
+      },
       "User": {
         "type": "object",
         "properties": {
@@ -71,29 +94,6 @@
           "admin",
           "editor",
           "reader"
-        ]
-      },
-      "Error": {
-        "type": "object",
-        "properties": {
-          "error": {
-            "type": "object",
-            "properties": {
-              "code": {
-                "type": "string"
-              },
-              "message": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "code",
-              "message"
-            ]
-          }
-        },
-        "required": [
-          "error"
         ]
       },
       "Token": {
@@ -1592,6 +1592,10 @@
           "memberCount": {
             "type": "integer"
           },
+          "company": {
+            "type": "boolean",
+            "description": "The space of the company that installed this server: its people, their roles and the teams that are groups come from its directory."
+          },
           "webUrl": {
             "type": "string",
             "description": "Its page on the web site."
@@ -1610,6 +1614,7 @@
           "teams",
           "extensionCount",
           "memberCount",
+          "company",
           "publicCatalog",
           "createdAt"
         ]
@@ -2303,13 +2308,29 @@
                   "$ref": "#/components/schemas/SpaceTeamRef"
                 },
                 "description": "Told to the administrators of the space only."
+              },
+              "email": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "As the directory of the company gives it, told to the administrators of its space only."
+              },
+              "seenAt": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "When the directory of the company last recognised this person, told to the administrators of its space only."
               }
             },
             "required": [
               "userId",
               "role",
               "joinedAt",
-              "teams"
+              "teams",
+              "email",
+              "seenAt"
             ]
           }
         ]
@@ -2469,11 +2490,19 @@
               "extensionCount": {
                 "type": "integer",
                 "description": "Shown to this team in particular, besides what everyone sees."
+              },
+              "group": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "The group of the directory of the company that this team is: its people are those of the group, and nobody chooses them here."
               }
             },
             "required": [
               "memberCount",
-              "extensionCount"
+              "extensionCount",
+              "group"
             ]
           }
         ]
@@ -2542,6 +2571,507 @@
     "parameters": {}
   },
   "paths": {
+    "/api/v1/auth/company/start": {
+      "post": {
+        "tags": [
+          "Accounts"
+        ],
+        "summary": "Page of the directory of the company where a person signs in",
+        "description": "On the server of a company. The site keeps `state`, `nonce` and the verifier in the browser of the person, and compares `state` when they come back.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "state": {
+                    "type": "string",
+                    "pattern": "^[\\w-]{43,128}$"
+                  },
+                  "nonce": {
+                    "type": "string",
+                    "pattern": "^[\\w-]{43,128}$"
+                  },
+                  "challenge": {
+                    "type": "string",
+                    "pattern": "^[\\w-]{43,128}$"
+                  }
+                },
+                "required": [
+                  "state",
+                  "nonce",
+                  "challenge"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Where to send the browser",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "url": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "url"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Directory unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/auth/company": {
+      "post": {
+        "tags": [
+          "Accounts"
+        ],
+        "summary": "Opens a session with the directory of the company",
+        "description": "Takes the code that the directory gave to the browser. The account is created at the first sign-in; its groups, and whether it administers the space of the company, are read again at each one.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "code": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 4096
+                  },
+                  "verifier": {
+                    "type": "string",
+                    "pattern": "^[\\w-]{43,128}$"
+                  },
+                  "nonce": {
+                    "type": "string",
+                    "pattern": "^[\\w-]{43,128}$"
+                  }
+                },
+                "required": [
+                  "code",
+                  "verifier",
+                  "nonce"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Session opened",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "token": {
+                      "type": "string"
+                    },
+                    "expiresAt": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "user": {
+                      "$ref": "#/components/schemas/User"
+                    }
+                  },
+                  "required": [
+                    "token",
+                    "expiresAt",
+                    "user"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Insufficient rights",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Directory unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/auth/device/code": {
+      "post": {
+        "tags": [
+          "Accounts"
+        ],
+        "summary": "Begins the sign-in of the command line with a code",
+        "description": "On the server of a company. `ahub` shows `user_code`, which the person enters on the page `verification_uri` of the site (OAuth device flow, RFC 8628).",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "client_id": {
+                    "type": "string",
+                    "maxLength": 100
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Code",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "device_code": {
+                      "type": "string"
+                    },
+                    "user_code": {
+                      "type": "string"
+                    },
+                    "verification_uri": {
+                      "type": "string"
+                    },
+                    "expires_in": {
+                      "type": "integer"
+                    },
+                    "interval": {
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "device_code",
+                    "user_code",
+                    "verification_uri",
+                    "expires_in",
+                    "interval"
+                  ]
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/auth/device/token": {
+      "post": {
+        "tags": [
+          "Accounts"
+        ],
+        "summary": "Whether the person has entered the code",
+        "description": "The access token is given once, and only serves to sign in with `POST /api/v1/auth/github/token`.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "device_code": {
+                    "type": "string",
+                    "maxLength": 200
+                  },
+                  "grant_type": {
+                    "type": "string",
+                    "maxLength": 200
+                  }
+                },
+                "required": [
+                  "device_code",
+                  "grant_type"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Agreement given",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "access_token": {
+                      "type": "string"
+                    },
+                    "token_type": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "access_token",
+                    "token_type"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Not yet, or refused",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "string",
+                      "enum": [
+                        "authorization_pending",
+                        "access_denied",
+                        "expired_token",
+                        "unsupported_grant_type"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ]
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/auth/device/answer": {
+      "post": {
+        "tags": [
+          "Accounts"
+        ],
+        "summary": "Signs `ahub` in with your account, or refuses",
+        "description": "With the code that it shows. From a signed-in session only, never with an API token.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "code": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 20
+                  },
+                  "agree": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "code",
+                  "agree"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Answer given",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    }
+                  },
+                  "required": [
+                    "ok"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Insufficient rights",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/healthz": {
       "get": {
         "tags": [
@@ -5582,6 +6112,35 @@
                         "accessTokenUrl"
                       ]
                     },
+                    "company": {
+                      "type": [
+                        "object",
+                        "null"
+                      ],
+                      "properties": {
+                        "name": {
+                          "type": "string"
+                        },
+                        "legalUrl": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "privacyUrl": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "name",
+                        "legalUrl",
+                        "privacyUrl"
+                      ],
+                      "description": "On the server that a company installed for itself: people sign in with its directory (`/api/v1/auth/company`), and `github` gives the addresses of its own sign-in with a code."
+                    },
                     "password": {
                       "type": "boolean"
                     },
@@ -5596,6 +6155,7 @@
                   },
                   "required": [
                     "github",
+                    "company",
                     "password",
                     "spaces",
                     "spacesOpen"
@@ -7839,6 +8399,16 @@
                 }
               }
             }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
         }
       },
@@ -7909,6 +8479,16 @@
           },
           "404": {
             "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
             "content": {
               "application/json": {
                 "schema": {
@@ -9495,6 +10075,7 @@
           "Spaces"
         ],
         "summary": "Removes a person from a private space, or leaves it",
+        "description": "In the space of a company, erases the account of the person, with their sessions and the tokens of their computers. They come back, with a new account, if its directory still lets them in.",
         "security": [
           {
             "bearerAuth": []
@@ -9974,6 +10555,16 @@
                     "type": "string",
                     "minLength": 1,
                     "maxLength": 60
+                  },
+                  "group": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "minLength": 1,
+                    "maxLength": 200,
+                    "default": null,
+                    "description": "The group of the directory of the company that the team is, as the directory writes it."
                   }
                 },
                 "required": [
@@ -10053,7 +10644,7 @@
           "Spaces"
         ],
         "summary": "Renames a team, or changes who is in it",
-        "description": "`add` and `remove` name people of the space. What the team sees is chosen on the extensions.",
+        "description": "`add` and `remove` name people of the space; a team that is a group of the directory of the company takes neither. What the team sees is chosen on the extensions.",
         "security": [
           {
             "bearerAuth": []
@@ -10091,6 +10682,15 @@
                     "type": "string",
                     "minLength": 1,
                     "maxLength": 60
+                  },
+                  "group": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "minLength": 1,
+                    "maxLength": 200,
+                    "description": "The group of the directory of the company that the team is, as the directory writes it."
                   },
                   "add": {
                     "type": "array",
@@ -10227,6 +10827,97 @@
                   },
                   "required": [
                     "ok"
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Insufficient rights",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/spaces/{slug}/groups": {
+      "get": {
+        "tags": [
+          "Spaces"
+        ],
+        "summary": "Groups of the directory of the company, to make teams of them (administrators)",
+        "description": "Those of the people who have signed in: the directory does not give the others. Empty in the other spaces.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+              "example": "acme-7k2d"
+            },
+            "required": true,
+            "name": "slug",
+            "in": "path"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Groups",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "name": {
+                            "type": "string"
+                          },
+                          "memberCount": {
+                            "type": "integer"
+                          }
+                        },
+                        "required": [
+                          "name",
+                          "memberCount"
+                        ]
+                      }
+                    }
+                  },
+                  "required": [
+                    "items"
                   ]
                 }
               }

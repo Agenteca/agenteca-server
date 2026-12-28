@@ -13,6 +13,7 @@ import type {
   SpaceSourceRow,
   UserRow,
 } from '../db.js';
+import { followGroups, showOut } from '../company/people.js';
 import type { User } from '../extensions.js';
 import { RateLimiter, type SessionMemory } from '../github.js';
 import { HttpError } from '../http-error.js';
@@ -41,7 +42,9 @@ import {
   sourceUrl,
 } from './hosts.js';
 import { Lane } from './lane.js';
+import { newSlug } from './names.js';
 import type { NetworkRules } from './network.js';
+import { loseManagement } from './people.js';
 import {
   type AcceptedPackage,
   catalogRule,
@@ -53,8 +56,11 @@ import type { SecretBox } from './secrets.js';
 import { sendFiles } from './send.js';
 
 export interface SpacesOptions {
-  /** Who can create a space. People invited to one always see it. */
-  creation: 'admins' | 'everyone';
+  /**
+   * Who can create a space. People invited to one always see it. `nobody` on the server of a company,
+   * which has the space of the company only.
+   */
+  creation: 'nobody' | 'admins' | 'everyone';
   secrets: SecretBox;
   reader: SpaceReader;
   rules?: NetworkRules;
@@ -114,6 +120,10 @@ const SpaceSchema = z
     teams: z.array(TeamRefSchema).openapi({ description: 'Your teams in it.' }),
     extensionCount: z.number().int().openapi({ description: 'Extensions you can see.' }),
     memberCount: z.number().int(),
+    company: z.boolean().openapi({
+      description:
+        'The space of the company that installed this server: its people, their roles and the teams that are groups come from its directory.',
+    }),
     webUrl: z.string().optional().openapi({ description: 'Its page on the web site.' }),
     publicCatalog: CatalogRuleSchema.openapi({
       description: 'What this space lets you install from the public catalog.',
@@ -220,6 +230,13 @@ const MemberSchema = OwnerSchema.extend({
     .array(TeamRefSchema)
     .nullable()
     .openapi({ description: 'Told to the administrators of the space only.' }),
+  email: z.string().nullable().openapi({
+    description: 'As the directory of the company gives it, told to the administrators of its space only.',
+  }),
+  seenAt: z.string().nullable().openapi({
+    description:
+      'When the directory of the company last recognised this person, told to the administrators of its space only.',
+  }),
 }).openapi('SpaceMember');
 const TeamSchema = TeamRefSchema.extend({
   memberCount: z.number().int(),
@@ -227,6 +244,10 @@ const TeamSchema = TeamRefSchema.extend({
     .number()
     .int()
     .openapi({ description: 'Shown to this team in particular, besides what everyone sees.' }),
+  group: z.string().nullable().openapi({
+    description:
+      'The group of the directory of the company that this team is: its people are those of the group, and nobody chooses them here.',
+  }),
 }).openapi('SpaceTeam');
 const InvitationSchema = z
   .object({
@@ -321,6 +342,10 @@ export function mountSpaces(
     requireSession(c);
     return { space, user };
   };
+  /** What the directory of the company decides is not changed here: the next sign-in would undo it. */
+  const assertNotCompany = (space: SpaceRow, message: string): void => {
+    if (space.company === 1) throw new HttpError(409, 'DIRECTORY_MANAGED', message);
+  };
   const takeCheck = (user: User): void => {
     if (!checks.take(`user:${user.id}`))
       throw new HttpError(429, 'RATE_LIMITED', 'too many addresses tried; try again in an hour');
@@ -387,6 +412,7 @@ export function mountSpaces(
       ...seenBy(role, userId).args,
     ),
     memberCount: count('SELECT COUNT(*) AS n FROM space_members WHERE space_id = ?', space.id),
+    company: space.company === 1,
     ...(webUrl ? { webUrl: `${webUrl}/spaces/${space.slug}` } : {}),
     publicCatalog: catalogRule(db, space, role, userId),
     createdAt: space.created_at,
@@ -539,7 +565,7 @@ export function mountSpaces(
       return c.json(
         {
           items: rows.map((r) => spaceDto(r, r.role, user.id)),
-          canCreate: creation === 'everyone' || user.role === 'admin',
+          canCreate: canCreate(creation, user),
         },
         200,
       );
@@ -561,9 +587,9 @@ export function mountSpaces(
       const { creation } = enabled();
       const user = currentUser(c);
       requireSession(c);
-      if (creation === 'admins' && user.role !== 'admin') {
+      if (!canCreate(creation, user)) {
         audit(c, 'space.create', 'denied');
-        throw new HttpError(403, 'FORBIDDEN', 'only an administrator of this server can create a space');
+        throw new HttpError(403, 'FORBIDDEN', 'you cannot create a space on this server');
       }
       if (count('SELECT COUNT(*) AS n FROM spaces WHERE created_by = ?', user.id) >= MAX_SPACES_PER_ACCOUNT)
         throw new HttpError(
@@ -612,10 +638,11 @@ export function mountSpaces(
       description: 'Its address stays the same.',
       security,
       request: { params: z.object({ slug: Slug }), ...body(z.object({ name: Name })) },
-      responses: { 200: json(SpaceSchema, 'Space'), 400: errors[400], ...refusals },
+      responses: { 200: json(SpaceSchema, 'Space'), 400: errors[400], ...refusals, 409: errors[409] },
     }),
     (c) => {
       const { space, user } = managed(c, c.req.valid('param').slug, 'space.rename');
+      assertNotCompany(space, 'the name of the company is in the settings of the server');
       const { name } = c.req.valid('json');
       db.prepare('UPDATE spaces SET name = ? WHERE id = ?').run(name, space.id);
       audit(c, 'space.rename', 'success', space.slug);
@@ -633,10 +660,11 @@ export function mountSpaces(
         'With its reading keys, its people and everything read from its repositories. The repositories themselves are not touched.',
       security,
       request: { params: z.object({ slug: Slug }) },
-      responses: { 200: Done, ...refusals },
+      responses: { 200: Done, ...refusals, 409: errors[409] },
     }),
     (c) => {
       const { space } = managed(c, c.req.valid('param').slug, 'space.delete');
+      assertNotCompany(space, 'the space of the company goes with its server only');
       db.prepare('DELETE FROM spaces WHERE id = ?').run(space.id);
       audit(c, 'space.delete', 'success', space.slug);
       return c.json({ ok: true as const }, 200);
@@ -1429,6 +1457,8 @@ export function mountSpaces(
             role: u.space_role,
             joinedAt: u.joined_at,
             teams: role === 'admin' ? teamsOf('person', u.id, space.id) : null,
+            email: role === 'admin' && space.company === 1 ? u.email : null,
+            seenAt: role === 'admin' ? u.directory_seen_at : null,
           })),
         },
         200,
@@ -1436,18 +1466,6 @@ export function mountSpaces(
     },
   );
 
-  /** The links this person made and that nobody has used yet: they would let them back in. */
-  const forgetInvitationsBy = (space: SpaceRow, userId: number): void =>
-    void db
-      .prepare('DELETE FROM space_invitations WHERE space_id = ? AND created_by = ?')
-      .run(space.id, userId);
-  /** What GitHub gave by the rights of this person is not read any more: someone else can link it again. */
-  const stopReadingFor = (space: SpaceRow, userId: number): void =>
-    void db
-      .prepare(
-        "UPDATE space_sources SET problem = 'PERSON_LOST' WHERE space_id = ? AND linked_by = ? AND kind = 'github'",
-      )
-      .run(space.id, userId);
   const memberOf = (space: SpaceRow, userId: number): SpaceRole => {
     const role = roleIn(space.id, userId);
     if (!role) throw new HttpError(404, 'NOT_FOUND', 'this person is not in the space');
@@ -1470,6 +1488,7 @@ export function mountSpaces(
     (c) => {
       const params = c.req.valid('param');
       const { space } = managed(c, params.slug, 'space.member.role');
+      assertNotCompany(space, 'the directory of the company says who administers its space');
       const { role } = c.req.valid('json');
       memberOf(space, params.userId);
       if (role !== 'admin') assertAnotherAdmin(space, params.userId);
@@ -1479,10 +1498,7 @@ export function mountSpaces(
           space.id,
           params.userId,
         );
-        if (role !== 'admin') {
-          forgetInvitationsBy(space, params.userId);
-          stopReadingFor(space, params.userId);
-        }
+        if (role !== 'admin') loseManagement(db, space.id, params.userId);
       })();
       audit(c, 'space.member.role', 'success', space.slug, { userId: params.userId, role });
       return c.json({ ok: true as const }, 200);
@@ -1495,6 +1511,8 @@ export function mountSpaces(
       path: '/api/v1/spaces/{slug}/members/{userId}',
       tags: ['Spaces'],
       summary: 'Removes a person from a private space, or leaves it',
+      description:
+        'In the space of a company, erases the account of the person, with their sessions and the tokens of their computers. They come back, with a new account, if its directory still lets them in.',
       security,
       request: { params: z.object({ slug: Slug, userId: id('userId') }) },
       responses: { 200: Done, ...refusals, 409: errors[409] },
@@ -1506,14 +1524,17 @@ export function mountSpaces(
       if (own.user.id === params.userId) requireSession(c);
       else managed(c, params.slug, 'space.member.remove');
       memberOf(own.space, params.userId);
-      assertAnotherAdmin(own.space, params.userId);
+      const company = own.space.company === 1;
+      if (company && (own.user.id === params.userId || !userRow(params.userId)?.directory_id))
+        assertNotCompany(own.space, 'everyone in the company is in its space, and so is its first account');
+      if (!company) assertAnotherAdmin(own.space, params.userId);
       db.transaction(() => {
+        if (company) return showOut(db, own.space.id, params.userId);
         db.prepare('DELETE FROM space_members WHERE space_id = ? AND user_id = ?').run(
           own.space.id,
           params.userId,
         );
-        forgetInvitationsBy(own.space, params.userId);
-        stopReadingFor(own.space, params.userId);
+        loseManagement(db, own.space.id, params.userId);
       })();
       audit(c, 'space.member.remove', 'success', own.space.slug, { userId: params.userId });
       return c.json({ ok: true as const }, 200);
@@ -1528,6 +1549,19 @@ export function mountSpaces(
     ...team,
     memberCount: count('SELECT COUNT(*) AS n FROM space_team_members WHERE team_id = ?', team.id),
     extensionCount: count('SELECT COUNT(*) AS n FROM space_extension_teams WHERE team_id = ?', team.id),
+    group: groupOf(team),
+  });
+  const groupOf = (team: TeamRef): string | null =>
+    db.prepare('SELECT directory_group FROM space_teams WHERE id = ?').pluck().get(team.id) as string | null;
+  /** To be called in a transaction. Without a group any more, a team keeps its people. */
+  const setGroup = (space: SpaceRow, team: TeamRef, group: string | null): void => {
+    if (group !== null && space.company !== 1)
+      throw new HttpError(409, 'NO_DIRECTORY', 'only the space of a company has groups of a directory');
+    db.prepare('UPDATE space_teams SET directory_group = ? WHERE id = ?').run(group, team.id);
+    followGroups(db, space.id);
+  };
+  const TeamGroup = z.string().trim().min(1).max(200).nullable().openapi({
+    description: 'The group of the directory of the company that the team is, as the directory writes it.',
   });
   const TeamName = z.string().trim().min(1).max(60);
   const assertFreeName = (space: SpaceRow, name: string, except = 0): void => {
@@ -1566,19 +1600,30 @@ export function mountSpaces(
       tags: ['Spaces'],
       summary: 'Creates a team in a private space',
       security,
-      request: { params: z.object({ slug: Slug }), ...body(z.object({ name: TeamName })) },
+      request: {
+        params: z.object({ slug: Slug }),
+        ...body(z.object({ name: TeamName, group: TeamGroup.default(null) })),
+      },
       responses: { 201: json(TeamSchema, 'Team created'), 400: errors[400], ...refusals, 409: errors[409] },
     }),
     (c) => {
       const { space } = managed(c, c.req.valid('param').slug, 'space.team.create');
-      const { name } = c.req.valid('json');
+      const { name, group } = c.req.valid('json');
       assertFreeName(space, name);
       if (count('SELECT COUNT(*) AS n FROM space_teams WHERE space_id = ?', space.id) >= MAX_TEAMS)
         throw new HttpError(409, 'TOO_MANY_TEAMS', `a space has ${MAX_TEAMS} teams at most`);
-      const team = db
-        .prepare('INSERT INTO space_teams (space_id, name, created_at) VALUES (?, ?, ?) RETURNING id, name')
-        .get(space.id, name, new Date().toISOString()) as TeamRef;
-      audit(c, 'space.team.create', 'success', space.slug, { team: team.id, name });
+      const team = db.transaction(() => {
+        const row = db
+          .prepare('INSERT INTO space_teams (space_id, name, created_at) VALUES (?, ?, ?) RETURNING id, name')
+          .get(space.id, name, new Date().toISOString()) as TeamRef;
+        if (group !== null) setGroup(space, row, group);
+        return row;
+      })();
+      audit(c, 'space.team.create', 'success', space.slug, {
+        team: team.id,
+        name,
+        ...(group !== null ? { group } : {}),
+      });
       return c.json(teamDto(team), 201);
     },
   );
@@ -1590,13 +1635,14 @@ export function mountSpaces(
       tags: ['Spaces'],
       summary: 'Renames a team, or changes who is in it',
       description:
-        '`add` and `remove` name people of the space. What the team sees is chosen on the extensions.',
+        '`add` and `remove` name people of the space; a team that is a group of the directory of the company takes neither. What the team sees is chosen on the extensions.',
       security,
       request: {
         params: z.object({ slug: Slug, id: id('id') }),
         ...body(
           z.object({
             name: TeamName.optional(),
+            group: TeamGroup.optional(),
             add: z.array(z.number().int().positive()).max(MAX_MEMBERS).default([]),
             remove: z.array(z.number().int().positive()).max(MAX_MEMBERS).default([]),
           }),
@@ -1608,11 +1654,19 @@ export function mountSpaces(
       const params = c.req.valid('param');
       const { space } = managed(c, params.slug, 'space.team.update');
       const team = teamOf(space, params.id);
-      const { name, add, remove } = c.req.valid('json');
+      const { name, group, add, remove } = c.req.valid('json');
       if (name !== undefined) assertFreeName(space, name, team.id);
+      const before = groupOf(team);
+      if ((group === undefined ? before : group) !== null && add.length + remove.length > 0)
+        throw new HttpError(
+          409,
+          'DIRECTORY_MANAGED',
+          'the people of this team are those of its group: change the group in the directory',
+        );
       for (const userId of add) memberOf(space, userId);
       const changed = db.transaction(() => {
         if (name !== undefined) db.prepare('UPDATE space_teams SET name = ? WHERE id = ?').run(name, team.id);
+        if (group !== undefined) setGroup(space, team, group);
         const take = db.prepare('DELETE FROM space_team_members WHERE team_id = ? AND user_id = ?');
         const put = db.prepare(
           'INSERT OR IGNORE INTO space_team_members (team_id, space_id, user_id) VALUES (?, ?, ?)',
@@ -1624,6 +1678,8 @@ export function mountSpaces(
       })();
       if (name !== undefined && name !== team.name)
         audit(c, 'space.team.rename', 'success', space.slug, { team: team.id, name });
+      if (group !== undefined && group !== before)
+        audit(c, 'space.team.group', 'success', space.slug, { team: team.id, group });
       if (changed.added.length + changed.removed.length > 0)
         audit(c, 'space.team.members', 'success', space.slug, { team: team.id, ...changed });
       return c.json(teamDto(teamOf(space, team.id)), 200);
@@ -1661,6 +1717,37 @@ export function mountSpaces(
       })();
       audit(c, 'space.team.delete', 'success', space.slug, { team: team.id, name: team.name });
       return c.json({ ok: true as const }, 200);
+    },
+  );
+
+  app.openapi(
+    createRoute({
+      method: 'get',
+      path: '/api/v1/spaces/{slug}/groups',
+      tags: ['Spaces'],
+      summary: 'Groups of the directory of the company, to make teams of them (administrators)',
+      description:
+        'Those of the people who have signed in: the directory does not give the others. Empty in the other spaces.',
+      security,
+      request: { params: z.object({ slug: Slug }) },
+      responses: {
+        200: json(
+          z.object({ items: z.array(z.object({ name: z.string(), memberCount: z.number().int() })) }),
+          'Groups',
+        ),
+        ...refusals,
+      },
+    }),
+    (c) => {
+      const { space } = managed(c, c.req.valid('param').slug, 'space.groups.list');
+      const items = db
+        .prepare(
+          `SELECT g.name, COUNT(*) AS memberCount FROM user_groups g
+             JOIN space_members m ON m.user_id = g.user_id AND m.space_id = @space
+           WHERE (SELECT company FROM spaces WHERE id = @space) = 1 GROUP BY g.name ORDER BY g.name`,
+        )
+        .all({ space: space.id }) as Array<{ name: string; memberCount: number }>;
+      return c.json({ items }, 200);
     },
   );
 
@@ -1725,6 +1812,7 @@ export function mountSpaces(
     }),
     (c) => {
       const { space, user } = managed(c, c.req.valid('param').slug, 'space.invite');
+      assertNotCompany(space, 'nobody is invited here: the directory of the company lets its people in');
       const { role, note, login, ...asked } = c.req.valid('json');
       if (role === 'admin' && !login)
         throw new HttpError(
@@ -1869,19 +1957,6 @@ export function mountSpaces(
   );
 }
 
-/** Address of a space: its name, then a few characters so that no one learns which names exist. */
-function newSlug(name: string): string {
-  const words = name
-    .normalize('NFD')
-    .replace(/\p{M}/gu, '')
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .slice(0, 40)
-    .replace(/-+$/, '');
-  return `${words || 'space'}-${randomBytes(4).toString('hex')}`;
-}
-
 /** Page of a folder on its git host, as it was when it was read. */
 function folderUrl(kind: HostKind, repository: string, commit: string | null, folder: string): string {
   if (!commit) return repository;
@@ -1892,10 +1967,13 @@ function folderUrl(kind: HostKind, repository: string, commit: string | null, fo
   return `${repository}/browse/${at}?at=${commit}`;
 }
 
+const canCreate = (creation: SpacesOptions['creation'], user: User): boolean =>
+  creation === 'everyone' || (creation === 'admins' && user.role === 'admin');
+
 /** Whether a person is in a space, or could create one: the site shows its page to them only. */
 export function hasSpaces(db: Db, spaces: SpacesOptions | undefined, user: User): boolean {
   if (!spaces) return false;
-  if (spaces.creation === 'everyone' || user.role === 'admin') return true;
+  if (canCreate(spaces.creation, user)) return true;
   return db.prepare('SELECT 1 FROM space_members WHERE user_id = ?').get(user.id) !== undefined;
 }
 
@@ -1907,7 +1985,7 @@ export function leaveSpaces(db: Db, userId: number): { remove: number[]; needsAd
   const rows = db
     .prepare(
       `SELECT s.id, s.name, (SELECT COUNT(*) FROM space_members o WHERE o.space_id = s.id AND o.user_id != m.user_id) AS others
-       FROM spaces s JOIN space_members m ON m.space_id = s.id WHERE m.user_id = ? AND m.role = 'admin'
+       FROM spaces s JOIN space_members m ON m.space_id = s.id WHERE s.company = 0 AND m.user_id = ? AND m.role = 'admin'
        AND NOT EXISTS (SELECT 1 FROM space_members a WHERE a.space_id = s.id AND a.role = 'admin' AND a.user_id != m.user_id)`,
     )
     .all(userId) as Array<{ id: number; name: string; others: number }>;

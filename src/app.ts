@@ -83,6 +83,7 @@ import {
   repositoryOf,
   RepositoryReader,
 } from './repository.js';
+import { type CompanyOptions, companyProvider, mountCompany, openToStrangers } from './company/index.js';
 import { HttpError } from './http-error.js';
 import {
   hasSpaces,
@@ -122,6 +123,8 @@ export interface AppOptions {
   stars?: GitHubStars;
   /** Private spaces of companies. Without it, this server has none. */
   spaces?: SpacesOptions;
+  /** For the server that a company installs for itself: nothing opens without its directory. */
+  company?: CompanyOptions;
   /**
    * Network address of the caller of a request. Install reports use it in memory only, to count
    * one computer once a day; it is never written. Absent: every caller shares one address.
@@ -561,6 +564,12 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
       if (token) c.set('tokenHash', hashToken(token));
     }
     c.set('user', user);
+    if (options.company && !user && !openToStrangers(c.req.path)) {
+      // `ahub` reads this list before it adds a server, and signs in after that.
+      if (c.req.path === '/api/v1/packages' && c.req.method === 'GET')
+        return c.json({ items: [], total: 0, page: 1, pageSize: 100 }, 200);
+      throw new HttpError(401, 'UNAUTHENTICATED', `sign in: this server is for ${options.company.name} only`);
+    }
     // Editors run scripts over the whole catalog.
     const address = user && user.role !== 'reader' ? undefined : options.visitorAddress?.(c);
     const wait = address ? (c.req.path === '/mcp' ? assistants : throttle).wait(address) : 0;
@@ -601,6 +610,7 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
   const reportLimiter = new RateLimiter(limits.reportsPerDay ?? 10, 24 * 60 * 60 * 1000);
   const installGuard = new InstallGuard(limits.installsPerCallerPerDay ?? 100);
   const webUrl = options.webUrl?.replace(/\/+$/, '');
+  const apiUrl = options.publicUrl?.replace(/\/+$/, '');
   const memory = new Memory(db);
 
   const audit = (
@@ -1059,6 +1069,18 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
     };
   };
 
+  mountCompany(app, {
+    db,
+    company: options.company,
+    webUrl,
+    apiUrl,
+    currentUser,
+    signInAttempt,
+    userSchema: UserSchema,
+    userDto,
+    record: (event) => void ext.auditSink.record({ at: new Date().toISOString(), ...event }),
+  });
+
   // --- Misc ----------------------------------------------------------------
 
   app.openapi(
@@ -1405,6 +1427,12 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
     }),
     (c) => {
       require(c, 'user.manage');
+      if (options.company)
+        throw new HttpError(
+          403,
+          'DIRECTORY_MANAGED',
+          'accounts come from the directory of the company: a password would outlive them',
+        );
       const body = c.req.valid('json');
       if (db.prepare('SELECT 1 FROM users WHERE email = ?').get(body.email.trim()))
         throw new HttpError(409, 'EMAIL_TAKEN', 'an account already exists for this address');
@@ -2708,6 +2736,17 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
                   .openapi({ description: 'Device flow of the command line: the token.' }),
               })
               .nullable(),
+            company: z
+              .object({
+                name: z.string(),
+                legalUrl: z.string().nullable(),
+                privacyUrl: z.string().nullable(),
+              })
+              .nullable()
+              .openapi({
+                description:
+                  'On the server that a company installed for itself: people sign in with its directory (`/api/v1/auth/company`), and `github` gives the addresses of its own sign-in with a code.',
+              }),
             password: z.boolean(),
             spaces: z.boolean().openapi({ description: 'This server has private spaces for companies.' }),
             spacesOpen: z.boolean().openapi({
@@ -2730,6 +2769,8 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
                 accessTokenUrl: github.accessTokenUrl,
               }
             : null,
+          company: null,
+          ...(options.company ? companyProvider(options.company, webUrl!, apiUrl!) : {}),
           password: true,
           spaces: options.spaces !== undefined,
           spacesOpen: options.spaces?.creation === 'everyone',

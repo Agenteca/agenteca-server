@@ -1,5 +1,6 @@
 export * from './app.js';
 export * from './auth.js';
+export * from './company/index.js';
 export * from './db.js';
 export * from './extensions.js';
 export * from './indexer.js';

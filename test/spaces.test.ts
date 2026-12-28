@@ -1067,8 +1067,8 @@ describe('teams', () => {
     ]);
     const list = (await h.call('GET', `/api/v1/spaces/${slug}/teams`, { token: alice })).body.items;
     expect(list).toEqual([
-      { id: sales, name: 'Sales', memberCount: 1, extensionCount: 1 },
-      { id: support, name: 'Support', memberCount: 1, extensionCount: 1 },
+      { id: sales, name: 'Sales', memberCount: 1, extensionCount: 1, group: null },
+      { id: support, name: 'Support', memberCount: 1, extensionCount: 1, group: null },
     ]);
   });
 

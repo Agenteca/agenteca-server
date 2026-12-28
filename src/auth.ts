@@ -89,16 +89,19 @@ export function toUser(
 export function userFromToken(db: Db, token: string, now = new Date()): User | null {
   const row = db
     .prepare(
-      `SELECT u.id, u.email, u.role, u.github_login, u.display_name, u.avatar_url, t.expires_at
+      `SELECT u.id, u.email, u.role, u.github_login, u.display_name, u.avatar_url, u.directory_until, t.expires_at
        FROM tokens t JOIN users u ON u.id = t.user_id WHERE t.token_hash = ?`,
     )
     .get(hashToken(token)) as
     | (Pick<UserRow, 'id' | 'email' | 'role' | 'github_login' | 'display_name' | 'avatar_url'> & {
         expires_at: string | null;
+        directory_until: string | null;
       })
     | undefined;
   if (!row) return null;
-  if (row.expires_at && new Date(row.expires_at).getTime() <= now.getTime()) return null;
+  // Someone who has left the company is no longer recognised by its directory: their tokens stop by themselves.
+  for (const end of [row.expires_at, row.directory_until])
+    if (end && new Date(end).getTime() <= now.getTime()) return null;
   return toUser(row);
 }
 

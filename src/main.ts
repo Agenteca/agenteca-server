@@ -6,6 +6,7 @@ import { mkdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { createApp } from './app.js';
 import { bootstrapAdmin } from './auth.js';
+import { companyFromEnv, type CompanyOptions, openCompanySpace } from './company/index.js';
 import { type Db, openDb } from './db.js';
 import { loadExtensions } from './extensions.js';
 import { GitHubStars } from './github.js';
@@ -38,7 +39,15 @@ import { perMinute } from './throttle.js';
  *   AGENTECA_SPACES_PRIVATE_NETWORK (1 to read a git of the local network, for a server inside a company),
  *   AGENTECA_GITHUB_APP_CLIENT_ID, AGENTECA_GITHUB_APP_CLIENT_SECRET, AGENTECA_GITHUB_APP_KEY_FILE (GitHub App
  *   that reads the repositories linked to the spaces: all three, or none), AGENTECA_GITHUB_APP_WEB_URL and
- *   AGENTECA_GITHUB_APP_API_URL (GitHub Enterprise Server; github.com by default).
+ *   AGENTECA_GITHUB_APP_API_URL (GitHub Enterprise Server; github.com by default),
+ *   AGENTECA_COMPANY (name of the company that installs this server for itself: its people alone enter,
+ *   recognised by its directory with OpenID Connect; AGENTECA_WEB_URL and AGENTECA_PUBLIC_URL are then
+ *   required, and AGENTECA_SPACES is not read), AGENTECA_OIDC_ISSUER, AGENTECA_OIDC_CLIENT_ID,
+ *   AGENTECA_OIDC_CLIENT_SECRET (or AGENTECA_OIDC_CLIENT_SECRET_FILE), AGENTECA_OIDC_ADMIN_GROUP or
+ *   AGENTECA_OIDC_ADMINS (who administers: a group, or addresses that the directory has checked),
+ *   AGENTECA_OIDC_GROUPS_CLAIM (groups), AGENTECA_OIDC_SCOPES (openid profile email), AGENTECA_OIDC_DOMAINS
+ *   (required with Google), AGENTECA_SIGN_IN_DAYS (7: days before the directory is asked again),
+ *   AGENTECA_LEGAL_URL, AGENTECA_PRIVACY_URL (pages of the company, linked at the bottom of the site).
  */
 async function main(): Promise<void> {
   const dataDir = path.resolve(process.env.AGENTECA_DATA_DIR ?? './data');
@@ -60,6 +69,9 @@ async function main(): Promise<void> {
     process.stdout.write(`First start — administrator account created: ${admin.email}\n`);
   }
 
+  const company = companyFromEnv(process.env);
+  if (company) openCompanySpace(db, company.name);
+
   const extensions = await loadExtensions();
   // git gives up on a repository that sends almost nothing for a minute: two are read at a time.
   process.env.GIT_HTTP_LOW_SPEED_LIMIT ??= '1000';
@@ -75,7 +87,7 @@ async function main(): Promise<void> {
     ...(process.env.AGENTECA_GITHUB_TOKEN ? { token: process.env.AGENTECA_GITHUB_TOKEN } : {}),
     ...(clientId && clientSecret ? { clientId, clientSecret } : {}),
   });
-  const spaces = await privateSpaces(db, dataDir);
+  const spaces = await privateSpaces(db, dataDir, company);
   const trustProxy = process.env.AGENTECA_TRUST_PROXY === '1';
   // The last address is the one the proxy saw; earlier ones are sent by the client and can be forged.
   const forwarded = (c: Context): string | undefined =>
@@ -86,6 +98,7 @@ async function main(): Promise<void> {
     indexer,
     stars,
     ...(spaces ? { spaces } : {}),
+    ...(company ? { company } : {}),
     visitorAddress: forwarded,
     limits: { requestsPerMinute: perMinute(process.env.AGENTECA_RATE_PER_MINUTE) },
     // Used in memory only, so that one computer counts once a day in the install counts.
@@ -130,7 +143,7 @@ async function main(): Promise<void> {
   const server = serve({ fetch: app.fetch, port, hostname }, () => {
     process.stdout.write(
       `Agenteca Server (${extensions.edition} edition) listening on http://${hostname}:${port}` +
-        ` — sign-in with GitHub ${clientId ? 'on' : 'off'}\n`,
+        ` — sign-in with ${company ? `the directory of ${company.name}` : `GitHub ${clientId ? 'on' : 'off'}`}\n`,
     );
   });
   const stop = (): void => {
@@ -146,10 +159,14 @@ async function main(): Promise<void> {
 }
 
 /** Private spaces, when this server has them. */
-async function privateSpaces(db: Db, dataDir: string): Promise<SpacesOptions | undefined> {
-  const value = process.env.AGENTECA_SPACES || 'off';
+async function privateSpaces(
+  db: Db,
+  dataDir: string,
+  company: CompanyOptions | undefined,
+): Promise<SpacesOptions | undefined> {
+  const value = company ? 'company' : process.env.AGENTECA_SPACES || 'off';
   if (value === 'off') return undefined;
-  if (value !== 'admins' && value !== 'on')
+  if (value !== 'company' && value !== 'admins' && value !== 'on')
     throw new Error('AGENTECA_SPACES must be "off", "admins" or "on"');
   const secrets = SecretBox.fromFile(process.env.AGENTECA_SPACE_KEY_FILE || path.join(dataDir, 'space.key'));
   const rules = { allowPrivate: process.env.AGENTECA_SPACES_PRIVATE_NETWORK === '1' };
@@ -165,7 +182,7 @@ async function privateSpaces(db: Db, dataDir: string): Promise<SpacesOptions | u
   });
   await reader.clean();
   return {
-    creation: value === 'on' ? 'everyone' : 'admins',
+    creation: value === 'company' ? 'nobody' : value === 'on' ? 'everyone' : 'admins',
     secrets,
     reader,
     rules,

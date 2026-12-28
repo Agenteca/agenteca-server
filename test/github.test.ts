@@ -138,6 +138,7 @@ describe('sign-in with GitHub', () => {
     const plain = await harness();
     expect((await plain.call('GET', '/api/v1/auth/providers')).body).toEqual({
       github: null,
+      company: null,
       password: true,
       spaces: false,
       spacesOpen: false,

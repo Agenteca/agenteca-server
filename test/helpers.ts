@@ -59,7 +59,12 @@ export interface Harness {
   call(
     method: string,
     url: string,
-    opts?: { token?: string; body?: unknown; headers?: Record<string, string> },
+    opts?: {
+      token?: string;
+      body?: unknown;
+      form?: Record<string, string>;
+      headers?: Record<string, string>;
+    },
   ): Promise<{ status: number; body: any }>;
 }
 
@@ -110,6 +115,7 @@ export async function harness(
       method,
       headers,
       ...(opts.body !== undefined ? { body: JSON.stringify(opts.body) } : {}),
+      ...(opts.form ? { body: new URLSearchParams(opts.form).toString() } : {}),
     });
     const text = await res.text();
     let body: unknown = text;

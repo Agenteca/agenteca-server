@@ -404,6 +404,22 @@ export const MIGRATIONS: string[] = [
     PRIMARY KEY (space_id, package_id)
   );
   `,
+  // 16: A server installed by a company: its people come from its directory, all in one space, and a team
+  // can be a group of that directory. The groups are those of the last sign-in of each person.
+  `
+  ALTER TABLE users ADD COLUMN directory_id TEXT;
+  ALTER TABLE users ADD COLUMN directory_seen_at TEXT;
+  ALTER TABLE users ADD COLUMN directory_until TEXT;
+  CREATE UNIQUE INDEX idx_users_directory ON users(directory_id) WHERE directory_id IS NOT NULL;
+  ALTER TABLE spaces ADD COLUMN company INTEGER NOT NULL DEFAULT 0;
+  CREATE UNIQUE INDEX idx_spaces_company ON spaces(company) WHERE company = 1;
+  ALTER TABLE space_teams ADD COLUMN directory_group TEXT;
+  CREATE TABLE user_groups (
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    PRIMARY KEY (user_id, name)
+  );
+  `,
 ];
 
 /** Opens the database (file or `:memory:`) and applies the missing migrations. */
@@ -581,6 +597,11 @@ export interface UserRow {
   github_login: string | null;
   display_name: string | null;
   avatar_url: string | null;
+  /** On a server installed by a company: who it is in its directory, when it last recognised the person… */
+  directory_id: string | null;
+  directory_seen_at: string | null;
+  /** …and until when what it said is taken as true: nothing opens to this account after that. */
+  directory_until: string | null;
 }
 
 /** Private space of a company. */
@@ -592,6 +613,8 @@ export interface SpaceRow {
   public_catalog: CatalogRule;
   created_by: number | null;
   created_at: string;
+  /** 1: the space of the company that installed this server, whose people come from its directory. */
+  company: number;
 }
 
 /** What people can install from the public catalog: all of it, what their space has accepted, or nothing. */
