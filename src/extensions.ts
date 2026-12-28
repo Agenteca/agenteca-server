@@ -1,8 +1,7 @@
 /**
- * Extension points of the server. The premium repository `agenteca-ee` provides
- * implementations of them (SSO, SCIM, fine-grained rights, audit log, validation
- * before publication). Without it, the default implementations below apply
- * and the server works normally.
+ * Extension points of the server, for whoever runs it and wants another sign-in, other
+ * rights, another audit log or a validation before publication. Without a module, the
+ * default implementations below apply and the server works normally.
  */
 
 export type Role = 'admin' | 'editor' | 'reader';
@@ -154,7 +153,7 @@ export function defaultExtensions(): ServerExtensions {
 }
 
 /**
- * Loads the premium module if it is installed. Its absence is not an error;
+ * Loads the module of the operator if it is installed. Its absence is not an error;
  * a module that is present but broken is one, so as not to start without the
  * expected access controls.
  */

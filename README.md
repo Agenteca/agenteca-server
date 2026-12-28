@@ -44,7 +44,7 @@ On first start, the server creates an administrator account. Without `AGENTECA_A
 | `AGENTECA_DATA_DIR`                                                                                  | `./data`                     | SQLite database and git cache                                                                                                                                                                                    |
 | `AGENTECA_PUBLIC_URL`                                                                                | `http://localhost:8080`      | Public address, used in the OpenAPI document                                                                                                                                                                     |
 | `AGENTECA_ADMIN_EMAIL`, `AGENTECA_ADMIN_PASSWORD`                                                    | `admin@localhost`, generated | First administrator                                                                                                                                                                                              |
-| `AGENTECA_EE_MODULE`                                                                                 | `@agenteca/ee`               | Premium module to load if it is installed                                                                                                                                                                        |
+| `AGENTECA_EE_MODULE`                                                                                 | `@agenteca/ee`               | Module of your own to load, if there is one                                                                                                                                                                      |
 | `AGENTECA_WEB_URL`                                                                                   | none                         | Address of the web site; package objects then carry a `webUrl` link                                                                                                                                              |
 | `AGENTECA_GITHUB_CLIENT_ID`, `AGENTECA_GITHUB_CLIENT_SECRET`                                         | none                         | GitHub OAuth App for sign-in with GitHub (both or neither)                                                                                                                                                       |
 | `AGENTECA_ADMIN_GITHUB`                                                                              | none                         | Comma-separated GitHub logins that get the administrator role                                                                                                                                                    |
@@ -217,11 +217,11 @@ Limits: the Cursor format only documents local sources, so a Cursor export of re
 
 Not covered yet: rate limiting of sign-in attempts (to be done at the proxy), token rotation, account deletion through the API. The per-account limits of additions and reports are kept in memory: they reset when the server restarts.
 
-## Premium edition
+## A module of your own
 
-The server exposes five extension points in [`src/extensions.ts`](src/extensions.ts): `AuthProvider` (OIDC/SAML SSO), `AccessPolicy` (custom roles, per-team rights), `AuditSink` (audit log), `PublishGate` (validation before publication), `ProvisioningSource` (SCIM).
+The server exposes five extension points in [`src/extensions.ts`](src/extensions.ts): `AuthProvider` (another sign-in), `AccessPolicy` (other roles and rights), `AuditSink` (another audit log), `PublishGate` (validation before publication), `ProvisioningSource` (accounts created from elsewhere). There is no paid edition: all of Agenteca is in the public repositories.
 
-At start-up, the server tries to load `@agenteca/ee`. If it is absent, the default implementations apply and the community edition lacks nothing. If it is present but broken, the server refuses to start rather than run without the expected controls.
+At start-up, the server tries to load the module `AGENTECA_EE_MODULE`. If it is absent, the default implementations apply and nothing is missing. If it is present but broken, the server refuses to start rather than run without the expected controls.
 
 ## Data model
 
@@ -237,4 +237,4 @@ The tests create real temporary git repositories and an in-memory database; no n
 
 ## License
 
-AGPL-3.0. Contributions require a contributor license agreement (CLA), described in the `.github` repository of the organisation: it allows the proprietary premium module to plug into this server.
+AGPL-3.0. Contributions require a contributor license agreement (CLA), described in the `.github` repository of the organisation.
