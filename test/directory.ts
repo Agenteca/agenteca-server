@@ -24,6 +24,8 @@ export class FakeDirectory {
     userinfo?: Record<string, unknown>;
   } = {};
   down = false;
+  /** Whom its keys sign for, as Microsoft says it on each. */
+  keyIssuer?: string;
   calls: string[] = [];
   private keys: Array<{ kid: string; privateKey: KeyObject; publicKey: KeyObject; alg: string }> = [];
   private readonly codes = new Map<
@@ -91,7 +93,12 @@ export class FakeDirectory {
         });
       case '/keys':
         return json({
-          keys: this.keys.map((k) => ({ ...k.publicKey.export({ format: 'jwk' }), kid: k.kid, use: 'sig' })),
+          keys: this.keys.map((k) => ({
+            ...k.publicKey.export({ format: 'jwk' }),
+            kid: k.kid,
+            use: 'sig',
+            ...(this.keyIssuer ? { issuer: this.keyIssuer } : {}),
+          })),
         });
       case '/token': {
         const form = init.body as URLSearchParams;

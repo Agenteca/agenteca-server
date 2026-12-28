@@ -132,7 +132,7 @@ export function followGroups(db: Db, spaceId: number): void {
 }
 
 /** Stands for the address of an account that has none, or whose address is now someone else's. */
-const noAddress = (directoryId: string): string =>
+export const noAddress = (directoryId: string): string =>
   `${createHash('sha256').update(directoryId).digest('hex').slice(0, 16)}@directory.invalid`;
 
 /**

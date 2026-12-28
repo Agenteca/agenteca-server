@@ -22,6 +22,7 @@ import {
   startSpaceLoop,
 } from './spaces/index.js';
 import { perMinute } from './throttle.js';
+import { workFromEnv } from './work/index.js';
 
 /**
  * Configuration through environment variables:
@@ -36,6 +37,10 @@ import { perMinute } from './throttle.js';
  *   AGENTECA_SPACES (private spaces of companies: `off` by default, `admins` when only the administrators
  *   create them, `on` for everyone), AGENTECA_SPACE_KEY_FILE (secret that encrypts the reading keys;
  *   <data>/space.key by default, created at the first start and to be saved apart from the database),
+ *   AGENTECA_GOOGLE_CLIENT_ID, AGENTECA_GOOGLE_CLIENT_SECRET, AGENTECA_MICROSOFT_CLIENT_ID,
+ *   AGENTECA_MICROSOFT_CLIENT_SECRET (or their _SECRET_FILE: sign-in with the account that any company gives
+ *   its people at Google or at Microsoft, for the private spaces; AGENTECA_WEB_URL and AGENTECA_PUBLIC_URL are
+ *   then required, and AGENTECA_SIGN_IN_DAYS counts for these accounts too),
  *   AGENTECA_SPACES_PRIVATE_NETWORK (1 to read a git of the local network, for a server inside a company),
  *   AGENTECA_GITHUB_APP_CLIENT_ID, AGENTECA_GITHUB_APP_CLIENT_SECRET, AGENTECA_GITHUB_APP_KEY_FILE (GitHub App
  *   that reads the repositories linked to the spaces: all three, or none), AGENTECA_GITHUB_APP_WEB_URL and
@@ -62,6 +67,7 @@ async function main(): Promise<void> {
     ).run(new Date().toISOString());
   }
   const company = companyFromEnv(process.env);
+  const work = workFromEnv(process.env);
   // The directory of a company says who administers: no password lies around unless one is asked for.
   const admin =
     company && !process.env.AGENTECA_ADMIN_EMAIL
@@ -105,6 +111,7 @@ async function main(): Promise<void> {
     stars,
     ...(spaces ? { spaces } : {}),
     ...(company ? { company } : {}),
+    ...(work ? { work } : {}),
     visitorAddress: forwarded,
     limits: { requestsPerMinute: perMinute(process.env.AGENTECA_RATE_PER_MINUTE) },
     // Used in memory only, so that one computer counts once a day in the install counts.
@@ -149,7 +156,8 @@ async function main(): Promise<void> {
   const server = serve({ fetch: app.fetch, port, hostname }, () => {
     process.stdout.write(
       `Agenteca Server (${extensions.edition} edition) listening on http://${hostname}:${port}` +
-        ` — sign-in with ${company ? `the directory of ${company.name}` : `GitHub ${clientId ? 'on' : 'off'}`}\n`,
+        ` — sign-in with ${company ? `the directory of ${company.name}` : `GitHub ${clientId ? 'on' : 'off'}`}` +
+        `${work ? `, work accounts of ${Object.keys(work.directories).join(' and ')}` : ''}\n`,
     );
   });
   const stop = (): void => {

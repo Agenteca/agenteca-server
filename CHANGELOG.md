@@ -7,10 +7,13 @@ This project follows [Semantic Versioning](https://semver.org/) and the
 
 ### Added
 
+- Sign-in with the account that any company gives its people at Google or at Microsoft (`AGENTECA_GOOGLE_CLIENT_ID`, `AGENTECA_MICROSOFT_CLIENT_ID`), for the private spaces: `POST /api/v1/auth/work/{provider}/start`, then `POST /api/v1/auth/work/{provider}`. Personal accounts are refused, a person is never recognised by their address, and the company is asked again after seven days. An administrator can invite the address of a work account, and open the space to the people of their company (`PUT /api/v1/spaces/{slug}/door`, `POST /api/v1/spaces/{slug}/join`). Computers sign in with a code of the site. Migration 18.
 - A company can install the server for itself (`AGENTECA_COMPANY`): its people alone enter, recognised by its directory with OpenID Connect (Microsoft Entra ID, Okta, Keycloak, Google Workspace and others). The directory says who comes in (all its people, or those of one group: `AGENTECA_OIDC_MEMBER_GROUP`), who administers, and who is in which group; a team of its space can be a group of the directory. What it said is asked again after seven days (`AGENTECA_SIGN_IN_DAYS`), and an administrator can close the access of someone at once. Nothing is answered to strangers. Computers sign in with a code shown by `ahub` (RFC 8628). See « Server of a company » in the README.
 
 ### Fixed
 
+- Deployment: while the server or the site restarts for an update, Caddy keeps the requests waiting (30 seconds at most) instead of answering 502.
+- The code that signs in a computer is worth nothing once its account is deleted, even when a new account has taken its number.
 - The versions of a package are listed from the most recent to the oldest: those that had left the last ten came first.
 - A request that is not JSON, or of another type than the one expected, is answered 400 or 415 (`VALIDATION`) instead of 500, and no longer fills the logs.
 - A package in a GitLab subgroup, in Azure DevOps or on a Bitbucket server can be added: the address was cut after two names. Its source is kept in a form that says where the repository ends.

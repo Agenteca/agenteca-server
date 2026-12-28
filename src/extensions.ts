@@ -15,6 +15,18 @@ export interface User {
   /** Display name and avatar from the GitHub profile. */
   name?: string;
   avatarUrl?: string;
+  /** For an account of a company at Google or Microsoft, which only serves in the private spaces. */
+  work?: WorkAccount;
+}
+
+export interface WorkAccount {
+  /** The company that manages the account: the domain at Google, the number of the tenant at Microsoft. */
+  company: string;
+  /** To show only. */
+  companyName: string;
+  email: string | null;
+  /** The directory says that this address is really theirs. */
+  emailChecked: boolean;
 }
 
 export interface CatalogRef {

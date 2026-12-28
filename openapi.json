@@ -54,7 +54,7 @@
           },
           "email": {
             "type": "string",
-            "description": "For a GitHub account, its GitHub no-reply address."
+            "description": "For a GitHub account, its GitHub no-reply address; for a work account, the one its company gives."
           },
           "role": {
             "$ref": "#/components/schemas/Role"
@@ -77,6 +77,29 @@
               "string",
               "null"
             ]
+          },
+          "work": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "properties": {
+              "provider": {
+                "type": "string",
+                "enum": [
+                  "google",
+                  "microsoft"
+                ]
+              },
+              "company": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "provider",
+              "company"
+            ],
+            "description": "For a work account of Google or Microsoft: the company that manages it, in words. It serves in the private spaces only."
           }
         },
         "required": [
@@ -85,7 +108,8 @@
           "role",
           "login",
           "name",
-          "avatarUrl"
+          "avatarUrl",
+          "work"
         ]
       },
       "Role": {
@@ -1596,6 +1620,26 @@
             "type": "boolean",
             "description": "The space of the company that installed this server: its people, their roles and the teams that are groups come from its directory."
           },
+          "door": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "properties": {
+              "company": {
+                "type": "string"
+              },
+              "yours": {
+                "type": "boolean",
+                "description": "It is the company of your own work account."
+              }
+            },
+            "required": [
+              "company",
+              "yours"
+            ],
+            "description": "The company whose people join by themselves with their work account, in words. Told to the administrators of the space only."
+          },
           "webUrl": {
             "type": "string",
             "description": "Its page on the web site."
@@ -1615,6 +1659,7 @@
           "extensionCount",
           "memberCount",
           "company",
+          "door",
           "publicCatalog",
           "createdAt"
         ]
@@ -2314,14 +2359,25 @@
                   "string",
                   "null"
                 ],
-                "description": "As the directory of the company gives it, told to the administrators of its space only."
+                "description": "As the directory of their company gives it; null for a GitHub account. Told to the administrators of the space only."
+              },
+              "emailChecked": {
+                "type": "boolean",
+                "description": "The directory of their company says that this address is really theirs."
+              },
+              "work": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "The company that manages their work account, in words. Told to the administrators of the space only."
               },
               "seenAt": {
                 "type": [
                   "string",
                   "null"
                 ],
-                "description": "When the directory of the company last recognised this person, told to the administrators of its space only."
+                "description": "When the directory of their company last recognised this person, told to the administrators of the space only."
               }
             },
             "required": [
@@ -2330,6 +2386,8 @@
               "joinedAt",
               "teams",
               "email",
+              "emailChecked",
+              "work",
               "seenAt"
             ]
           }
@@ -2534,7 +2592,14 @@
               "string",
               "null"
             ],
-            "description": "The only GitHub account that can use it; null when whoever has it can."
+            "description": "The only GitHub account that can use it."
+          },
+          "email": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The address of the only work account that can use it. Without it nor `login`, whoever has it can."
           },
           "teams": {
             "type": "array",
@@ -2561,6 +2626,7 @@
           "role",
           "note",
           "login",
+          "email",
           "teams",
           "invitedBy",
           "createdAt",
@@ -2793,13 +2859,259 @@
         }
       }
     },
+    "/api/v1/auth/work/{provider}/start": {
+      "post": {
+        "tags": [
+          "Accounts"
+        ],
+        "summary": "Page of Google or Microsoft where a person signs in with their work account",
+        "description": "The site keeps `state`, `nonce` and the verifier in the browser of the person, and compares `state` when they come back.",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "enum": [
+                "google",
+                "microsoft"
+              ]
+            },
+            "required": true,
+            "name": "provider",
+            "in": "path"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "state": {
+                    "type": "string",
+                    "pattern": "^[\\w-]{43,128}$"
+                  },
+                  "nonce": {
+                    "type": "string",
+                    "pattern": "^[\\w-]{43,128}$"
+                  },
+                  "challenge": {
+                    "type": "string",
+                    "pattern": "^[\\w-]{43,128}$"
+                  }
+                },
+                "required": [
+                  "state",
+                  "nonce",
+                  "challenge"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Where to send the browser",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "url": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "url"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Google or Microsoft does not answer",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/auth/work/{provider}": {
+      "post": {
+        "tags": [
+          "Accounts"
+        ],
+        "summary": "Opens a session with a work account of Google or Microsoft",
+        "description": "Takes the code that Google or Microsoft gave to the browser. The account is created at the first sign-in; it serves in the private spaces, and has no public side. An account that no company manages is refused (`WORK_ACCOUNT_REQUIRED`).",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "enum": [
+                "google",
+                "microsoft"
+              ]
+            },
+            "required": true,
+            "name": "provider",
+            "in": "path"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "code": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 4096
+                  },
+                  "verifier": {
+                    "type": "string",
+                    "pattern": "^[\\w-]{43,128}$"
+                  },
+                  "nonce": {
+                    "type": "string",
+                    "pattern": "^[\\w-]{43,128}$"
+                  }
+                },
+                "required": [
+                  "code",
+                  "verifier",
+                  "nonce"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Session opened",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "token": {
+                      "type": "string"
+                    },
+                    "expiresAt": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "user": {
+                      "$ref": "#/components/schemas/User"
+                    }
+                  },
+                  "required": [
+                    "token",
+                    "expiresAt",
+                    "user"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Insufficient rights",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Google or Microsoft does not answer",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/auth/device/code": {
       "post": {
         "tags": [
           "Accounts"
         ],
         "summary": "Begins the sign-in of the command line with a code",
-        "description": "On the server of a company. `ahub` shows `user_code`, which the person enters on the page `verification_uri` of the site (OAuth device flow, RFC 8628).",
+        "description": "`ahub` shows `user_code`, which the person enters on the page `verification_uri` of the site (OAuth device flow, RFC 8628).",
         "requestBody": {
           "required": true,
           "content": {
@@ -6145,6 +6457,37 @@
                       ],
                       "description": "On the server that a company installed for itself: people sign in with its directory (`/api/v1/auth/company`), and `github` gives the addresses of its own sign-in with a code."
                     },
+                    "work": {
+                      "type": [
+                        "object",
+                        "null"
+                      ],
+                      "properties": {
+                        "google": {
+                          "type": "boolean"
+                        },
+                        "microsoft": {
+                          "type": "boolean"
+                        },
+                        "clientId": {
+                          "type": "string"
+                        },
+                        "deviceCodeUrl": {
+                          "type": "string"
+                        },
+                        "accessTokenUrl": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "google",
+                        "microsoft",
+                        "clientId",
+                        "deviceCodeUrl",
+                        "accessTokenUrl"
+                      ],
+                      "description": "Sign-in with a work account, on the site (`/api/v1/auth/work/{provider}`), and the addresses of the sign-in with a code that the person then enters there."
+                    },
                     "password": {
                       "type": "boolean"
                     },
@@ -6160,6 +6503,7 @@
                   "required": [
                     "github",
                     "company",
+                    "work",
                     "password",
                     "spaces",
                     "spacesOpen"
@@ -8127,11 +8471,31 @@
                     },
                     "canCreate": {
                       "type": "boolean"
+                    },
+                    "open": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "slug": {
+                            "type": "string"
+                          },
+                          "name": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "slug",
+                          "name"
+                        ]
+                      },
+                      "description": "Those that you can join because your company manages your account."
                     }
                   },
                   "required": [
                     "items",
-                    "canCreate"
+                    "canCreate",
+                    "open"
                   ]
                 }
               }
@@ -10171,6 +10535,190 @@
         }
       }
     },
+    "/api/v1/spaces/{slug}/door": {
+      "put": {
+        "tags": [
+          "Spaces"
+        ],
+        "summary": "Lets the people of your company join a private space by themselves, or no longer",
+        "description": "For an administrator with a work account: the door is for their own company, which Google or Microsoft has just recognised, and for no other. Those who come in are members. Closing it leaves those who are in.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+              "example": "acme-7k2d"
+            },
+            "required": true,
+            "name": "slug",
+            "in": "path"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "open": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "open"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Space",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Space"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Insufficient rights",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/spaces/{slug}/join": {
+      "post": {
+        "tags": [
+          "Spaces"
+        ],
+        "summary": "Joins a private space that is open to your company",
+        "description": "One of the `open` of `GET /api/v1/spaces`. For anyone else, the space does not exist. Someone who was removed from it needs an invitation.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+              "example": "acme-7k2d"
+            },
+            "required": true,
+            "name": "slug",
+            "in": "path"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Space joined",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Space"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Insufficient rights",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/spaces/{slug}/catalog": {
       "get": {
         "tags": [
@@ -11042,7 +11590,7 @@
           "Spaces"
         ],
         "summary": "Makes an invitation to a private space",
-        "description": "For one person, during 7 days. The token is returned only once: only its hash is kept. With `login`, only that GitHub account can use it; an invitation that makes an administrator must have one.",
+        "description": "For one person, during 7 days. The token is returned only once: only its hash is kept. With `login`, only that GitHub account can use it; with `email`, only the work account that Google or Microsoft says has that address. An invitation that makes an administrator must have one of them.",
         "security": [
           {
             "bearerAuth": []
@@ -11085,6 +11633,11 @@
                   "login": {
                     "type": "string",
                     "pattern": "^[a-z\\d][a-z\\d_-]{0,99}$/i"
+                  },
+                  "email": {
+                    "type": "string",
+                    "maxLength": 200,
+                    "format": "email"
                   },
                   "teams": {
                     "type": "array",
@@ -11322,7 +11875,19 @@
                     },
                     "reserved": {
                       "type": "boolean",
-                      "description": "Only one GitHub account can use it."
+                      "description": "Only one account can use it."
+                    },
+                    "reservedFor": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "enum": [
+                        "github",
+                        "work",
+                        null
+                      ],
+                      "description": "Whether this account is one of GitHub, or that of a company."
                     },
                     "expiresAt": {
                       "type": "string"
@@ -11333,6 +11898,7 @@
                     "invitedBy",
                     "role",
                     "reserved",
+                    "reservedFor",
                     "expiresAt"
                   ]
                 }

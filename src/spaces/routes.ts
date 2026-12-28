@@ -54,6 +54,7 @@ import {
 import { keyPurpose, type NotDelivered, saveKeyInfo, type SpaceReader } from './reader.js';
 import type { SecretBox } from './secrets.js';
 import { sendFiles } from './send.js';
+import { closeDoorTo, forgetShownOut, openDoors } from '../work/people.js';
 
 export interface SpacesOptions {
   /**
@@ -124,6 +125,16 @@ const SpaceSchema = z
       description:
         'The space of the company that installed this server: its people, their roles and the teams that are groups come from its directory.',
     }),
+    door: z
+      .object({
+        company: z.string(),
+        yours: z.boolean().openapi({ description: 'It is the company of your own work account.' }),
+      })
+      .nullable()
+      .openapi({
+        description:
+          'The company whose people join by themselves with their work account, in words. Told to the administrators of the space only.',
+      }),
     webUrl: z.string().optional().openapi({ description: 'Its page on the web site.' }),
     publicCatalog: CatalogRuleSchema.openapi({
       description: 'What this space lets you install from the public catalog.',
@@ -231,11 +242,19 @@ const MemberSchema = OwnerSchema.extend({
     .nullable()
     .openapi({ description: 'Told to the administrators of the space only.' }),
   email: z.string().nullable().openapi({
-    description: 'As the directory of the company gives it, told to the administrators of its space only.',
+    description:
+      'As the directory of their company gives it; null for a GitHub account. Told to the administrators of the space only.',
+  }),
+  emailChecked: z.boolean().openapi({
+    description: 'The directory of their company says that this address is really theirs.',
+  }),
+  work: z.string().nullable().openapi({
+    description:
+      'The company that manages their work account, in words. Told to the administrators of the space only.',
   }),
   seenAt: z.string().nullable().openapi({
     description:
-      'When the directory of the company last recognised this person, told to the administrators of its space only.',
+      'When the directory of their company last recognised this person, told to the administrators of the space only.',
   }),
 }).openapi('SpaceMember');
 const TeamSchema = TeamRefSchema.extend({
@@ -254,10 +273,11 @@ const InvitationSchema = z
     id: z.number().int(),
     role: RoleSchema,
     note: z.string().nullable(),
-    login: z
-      .string()
-      .nullable()
-      .openapi({ description: 'The only GitHub account that can use it; null when whoever has it can.' }),
+    login: z.string().nullable().openapi({ description: 'The only GitHub account that can use it.' }),
+    email: z.string().nullable().openapi({
+      description:
+        'The address of the only work account that can use it. Without it nor `login`, whoever has it can.',
+    }),
     teams: z.array(TeamRefSchema).openapi({ description: 'Teams the person joins with it.' }),
     invitedBy: z.string().nullable(),
     createdAt: z.string(),
@@ -286,6 +306,7 @@ const Login = z
   .string()
   .trim()
   .regex(/^[a-z\d][a-z\d_-]{0,99}$/i, 'not a GitHub login');
+const Email = z.string().trim().email().max(200);
 const Invitation = z.object({ token: z.string().min(20).max(200) });
 const body = <T extends z.ZodTypeAny>(schema: T) => ({
   body: { required: true, content: { 'application/json': { schema } } },
@@ -413,6 +434,13 @@ export function mountSpaces(
     ),
     memberCount: count('SELECT COUNT(*) AS n FROM space_members WHERE space_id = ?', space.id),
     company: space.company === 1,
+    door:
+      role === 'admin' && space.door_company
+        ? {
+            company: space.door_company_name ?? space.door_company,
+            yours: userRow(userId)?.work_company === space.door_company,
+          }
+        : null,
     ...(webUrl ? { webUrl: `${webUrl}/spaces/${space.slug}` } : {}),
     publicCatalog: catalogRule(db, space, role, userId),
     createdAt: space.created_at,
@@ -507,6 +535,7 @@ export function mountSpaces(
       role: i.role,
       note: i.note,
       login: i.login,
+      email: i.email,
       teams: teamsOf('invitation', i.id, i.space_id),
       invitedBy: by ? (by.display_name ?? by.github_login) : null,
       createdAt: i.created_at,
@@ -549,7 +578,16 @@ export function mountSpaces(
       summary: 'Your private spaces',
       security,
       responses: {
-        200: json(z.object({ items: z.array(SpaceSchema), canCreate: z.boolean() }), 'Spaces'),
+        200: json(
+          z.object({
+            items: z.array(SpaceSchema),
+            canCreate: z.boolean(),
+            open: z.array(z.object({ slug: z.string(), name: z.string() })).openapi({
+              description: 'Those that you can join because your company manages your account.',
+            }),
+          }),
+          'Spaces',
+        ),
         401: errors[401],
         404: errors[404],
       },
@@ -566,6 +604,7 @@ export function mountSpaces(
         {
           items: rows.map((r) => spaceDto(r, r.role, user.id)),
           canCreate: canCreate(creation, user),
+          open: openDoors(db, user.id).map(({ slug, name }) => ({ slug, name })),
         },
         200,
       );
@@ -1457,7 +1496,9 @@ export function mountSpaces(
             role: u.space_role,
             joinedAt: u.joined_at,
             teams: role === 'admin' ? teamsOf('person', u.id, space.id) : null,
-            email: role === 'admin' && space.company === 1 ? u.email : null,
+            email: role !== 'admin' ? null : space.company === 1 ? u.email : u.work_email,
+            emailChecked: role === 'admin' && (space.company === 1 || u.work_email_checked === 1),
+            work: role === 'admin' ? u.work_company_name : null,
             seenAt: role === 'admin' ? u.directory_seen_at : null,
           })),
         },
@@ -1493,11 +1534,11 @@ export function mountSpaces(
       memberOf(space, params.userId);
       if (role !== 'admin') assertAnotherAdmin(space, params.userId);
       db.transaction(() => {
-        db.prepare('UPDATE space_members SET role = ? WHERE space_id = ? AND user_id = ?').run(
-          role,
-          space.id,
-          params.userId,
-        );
+        // Whom an administrator has chosen is no longer there by the door of their company only.
+        db.prepare(
+          `UPDATE space_members SET role = @role, door_company = CASE @role WHEN 'admin' THEN NULL ELSE door_company END
+           WHERE space_id = @space AND user_id = @user`,
+        ).run({ role, space: space.id, user: params.userId });
         if (role !== 'admin') loseManagement(db, space.id, params.userId);
       })();
       audit(c, 'space.member.role', 'success', space.slug, { userId: params.userId, role });
@@ -1535,9 +1576,83 @@ export function mountSpaces(
           params.userId,
         );
         loseManagement(db, own.space.id, params.userId);
+        if (own.user.id !== params.userId) closeDoorTo(db, own.space.id, userRow(params.userId)!);
       })();
       audit(c, 'space.member.remove', 'success', own.space.slug, { userId: params.userId });
       return c.json({ ok: true as const }, 200);
+    },
+  );
+
+  // --- The door of a company -----------------------------------------------------
+
+  /** To be called in a transaction. */
+  const assertPlace = (spaceId: number): void => {
+    if (count('SELECT COUNT(*) AS n FROM space_members WHERE space_id = ?', spaceId) >= MAX_MEMBERS)
+      throw new HttpError(409, 'SPACE_FULL', `a space has ${MAX_MEMBERS} people at most`);
+  };
+
+  app.openapi(
+    createRoute({
+      method: 'put',
+      path: '/api/v1/spaces/{slug}/door',
+      tags: ['Spaces'],
+      summary: 'Lets the people of your company join a private space by themselves, or no longer',
+      description:
+        'For an administrator with a work account: the door is for their own company, which Google or Microsoft has just recognised, and for no other. Those who come in are members. Closing it leaves those who are in.',
+      security,
+      request: { params: z.object({ slug: Slug }), ...body(z.object({ open: z.boolean() })) },
+      responses: { 200: json(SpaceSchema, 'Space'), 400: errors[400], ...refusals, 409: errors[409] },
+    }),
+    (c) => {
+      const { space, user } = managed(c, c.req.valid('param').slug, 'space.door');
+      assertNotCompany(space, 'the directory of the company says who comes in its space');
+      const { open } = c.req.valid('json');
+      if (open && !user.work)
+        throw new HttpError(
+          409,
+          'WORK_ACCOUNT_REQUIRED',
+          'only an administrator signed in with the account of a company can open the space to it',
+        );
+      const [company, name] = open ? [user.work!.company, user.work!.companyName] : [null, null];
+      db.prepare('UPDATE spaces SET door_company = ?, door_company_name = ? WHERE id = ?').run(
+        company,
+        name,
+        space.id,
+      );
+      audit(c, 'space.door', 'success', space.slug, { company });
+      const after = { ...space, door_company: company, door_company_name: name };
+      return c.json(spaceDto(after, 'admin', user.id), 200);
+    },
+  );
+
+  app.openapi(
+    createRoute({
+      method: 'post',
+      path: '/api/v1/spaces/{slug}/join',
+      tags: ['Spaces'],
+      summary: 'Joins a private space that is open to your company',
+      description:
+        'One of the `open` of `GET /api/v1/spaces`. For anyone else, the space does not exist. Someone who was removed from it needs an invitation.',
+      security,
+      request: { params: z.object({ slug: Slug }) },
+      responses: { 200: json(SpaceSchema, 'Space joined'), ...refusals, 409: errors[409] },
+    }),
+    (c) => {
+      enabled();
+      const user = currentUser(c);
+      const { slug } = c.req.valid('param');
+      const space = db.transaction(() => {
+        const found = openDoors(db, user.id).find((s) => s.slug === slug);
+        if (!found) throw new HttpError(404, 'NOT_FOUND', `space "${slug}" not found`);
+        requireSession(c);
+        assertPlace(found.id);
+        db.prepare(
+          "INSERT INTO space_members (space_id, user_id, role, joined_at, door_company) VALUES (?, ?, 'member', ?, ?)",
+        ).run(found.id, user.id, new Date().toISOString(), found.door_company);
+        return found;
+      })();
+      audit(c, 'space.join', 'success', space.slug, { role: 'member', door: space.door_company });
+      return c.json(spaceDto(space, 'member', user.id), 200);
     },
   );
 
@@ -1790,7 +1905,7 @@ export function mountSpaces(
       path: '/api/v1/spaces/{slug}/invitations',
       tags: ['Spaces'],
       summary: 'Makes an invitation to a private space',
-      description: `For one person, during ${INVITATION_DAYS} days. The token is returned only once: only its hash is kept. With \`login\`, only that GitHub account can use it; an invitation that makes an administrator must have one.`,
+      description: `For one person, during ${INVITATION_DAYS} days. The token is returned only once: only its hash is kept. With \`login\`, only that GitHub account can use it; with \`email\`, only the work account that Google or Microsoft says has that address. An invitation that makes an administrator must have one of them.`,
       security,
       request: {
         params: z.object({ slug: Slug }),
@@ -1799,6 +1914,7 @@ export function mountSpaces(
             role: RoleSchema.default('member'),
             note: z.string().trim().max(80).optional().openapi({ description: 'Who it is for.' }),
             login: Login.optional(),
+            email: Email.optional(),
             teams: z.array(z.number().int().positive()).max(MAX_TEAMS).default([]),
           }),
         ),
@@ -1813,13 +1929,15 @@ export function mountSpaces(
     (c) => {
       const { space, user } = managed(c, c.req.valid('param').slug, 'space.invite');
       assertNotCompany(space, 'nobody is invited here: the directory of the company lets its people in');
-      const { role, note, login, ...asked } = c.req.valid('json');
-      if (role === 'admin' && !login)
+      const { role, note, login, email, ...asked } = c.req.valid('json');
+      if (role === 'admin' && !login && !email)
         throw new HttpError(
           400,
           'LOGIN_REQUIRED',
-          'an invitation that makes an administrator names the GitHub account it is for',
+          'an invitation that makes an administrator names the account it is for',
         );
+      if (login && email)
+        throw new HttpError(400, 'VALIDATION', 'an invitation is for one account: `login` or `email`');
       const teams = knownTeams(space, asked.teams);
       db.prepare('DELETE FROM space_invitations WHERE expires_at <= ?').run(now());
       if (
@@ -1830,8 +1948,8 @@ export function mountSpaces(
       const row = db.transaction(() => {
         const row = db
           .prepare(
-            `INSERT INTO space_invitations (space_id, token_hash, role, note, login, created_by, created_at, expires_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING *`,
+            `INSERT INTO space_invitations (space_id, token_hash, role, note, login, email, created_by, created_at, expires_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *`,
           )
           .get(
             space.id,
@@ -1839,6 +1957,7 @@ export function mountSpaces(
             role,
             note || null,
             login ?? null,
+            email ?? null,
             user.id,
             now(),
             new Date(Date.now() + INVITATION_DAYS * 24 * 60 * 60 * 1000).toISOString(),
@@ -1847,7 +1966,12 @@ export function mountSpaces(
         for (const team of teams) add.run(row.id, team);
         return row;
       })();
-      audit(c, 'space.invite', 'success', space.slug, { role, teams, ...(login ? { login } : {}) });
+      audit(c, 'space.invite', 'success', space.slug, {
+        role,
+        teams,
+        ...(login ? { login } : {}),
+        ...(email ? { email } : {}),
+      });
       return c.json({ ...invitationDto(row), token }, 201);
     },
   );
@@ -1888,7 +2012,11 @@ export function mountSpaces(
             space: z.string(),
             invitedBy: z.string().nullable(),
             role: RoleSchema,
-            reserved: z.boolean().openapi({ description: 'Only one GitHub account can use it.' }),
+            reserved: z.boolean().openapi({ description: 'Only one account can use it.' }),
+            reservedFor: z
+              .enum(['github', 'work'])
+              .nullable()
+              .openapi({ description: 'Whether this account is one of GitHub, or that of a company.' }),
             expiresAt: z.string(),
           }),
           'Invitation',
@@ -1901,10 +2029,12 @@ export function mountSpaces(
       enabled();
       const invitation = openInvitation(c.req.valid('json').token);
       if (!invitation) throw gone();
-      const { invitedBy, role, login, expiresAt } = invitationDto(invitation);
+      const { invitedBy, role, login, email, expiresAt } = invitationDto(invitation);
       // Not whose it is: the link can have reached someone else.
-      const reserved = login !== null;
-      return c.json({ space: invitation.space.name, invitedBy, role, reserved, expiresAt }, 200);
+      const reservedFor = login !== null ? ('github' as const) : email !== null ? ('work' as const) : null;
+      const reserved = reservedFor !== null;
+      const space = invitation.space.name;
+      return c.json({ space, invitedBy, role, reserved, reservedFor, expiresAt }, 200);
     },
   );
 
@@ -1933,11 +2063,22 @@ export function mountSpaces(
           audit(c, 'space.join', 'denied', invitation.space.slug);
           throw new HttpError(403, 'INVITATION_FOR_ANOTHER', 'this invitation is for another GitHub account');
         }
+        // An address that the directory has not checked is what its administrator wrote: it opens nothing.
         if (
-          count('SELECT COUNT(*) AS n FROM space_members WHERE space_id = ?', invitation.space_id) >=
-          MAX_MEMBERS
-        )
-          throw new HttpError(409, 'SPACE_FULL', `a space has ${MAX_MEMBERS} people at most`);
+          invitation.email !== null &&
+          !(user.work?.emailChecked && user.work.email?.toLowerCase() === invitation.email.toLowerCase())
+        ) {
+          audit(c, 'space.join', 'denied', invitation.space.slug);
+          if (user.work && !user.work.emailChecked)
+            throw new HttpError(
+              403,
+              'ADDRESS_NOT_CHECKED',
+              'this invitation is for one address, and Microsoft does not say that yours is really yours: ask for an invitation without an address',
+            );
+          throw new HttpError(403, 'INVITATION_FOR_ANOTHER', 'this invitation is for another work account');
+        }
+        assertPlace(invitation.space_id);
+        forgetShownOut(db, invitation.space_id, userRow(user.id)!);
         db.prepare('INSERT INTO space_members (space_id, user_id, role, joined_at) VALUES (?, ?, ?, ?)').run(
           invitation.space_id,
           user.id,

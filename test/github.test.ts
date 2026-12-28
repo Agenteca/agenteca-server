@@ -139,6 +139,7 @@ describe('sign-in with GitHub', () => {
     expect((await plain.call('GET', '/api/v1/auth/providers')).body).toEqual({
       github: null,
       company: null,
+      work: null,
       password: true,
       spaces: false,
       spacesOpen: false,

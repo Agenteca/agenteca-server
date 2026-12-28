@@ -38,6 +38,7 @@ import type {
 } from './db.js';
 import {
   type Action,
+  type AuditEvent,
   type CatalogRef,
   defaultExtensions,
   type Role,
@@ -87,7 +88,19 @@ import {
   repositoryOf,
   RepositoryReader,
 } from './repository.js';
-import { type CompanyOptions, companyProvider, mountCompany, openToStrangers } from './company/index.js';
+import {
+  type CompanyOptions,
+  companyProvider,
+  DEVICE_CLIENT,
+  devicePlaces,
+  DeviceSignIns,
+  GRANT_PREFIX,
+  mountCompany,
+  mountDevices,
+  openToStrangers,
+  signInComputer,
+} from './company/index.js';
+import { mountWork, providerOf, WORK_PROVIDERS, type WorkOptions } from './work/index.js';
 import { HttpError } from './http-error.js';
 import {
   hasSpaces,
@@ -132,6 +145,8 @@ export interface AppOptions {
   spaces?: SpacesOptions;
   /** For the server that a company installs for itself: nothing opens without its directory. */
   company?: CompanyOptions;
+  /** Sign-in with the accounts that companies have at Google or Microsoft, for the private spaces. */
+  work?: WorkOptions;
   /**
    * Network address of the caller of a request. Install reports use it in memory only, to count
    * one computer once a day; it is never written. Absent: every caller shares one address.
@@ -166,7 +181,10 @@ const MarketplaceFormatSchema = z.enum(['claude', 'codex', 'copilot', 'cursor'])
 const UserSchema = z
   .object({
     id: z.number().int(),
-    email: z.string().openapi({ description: 'For a GitHub account, its GitHub no-reply address.' }),
+    email: z.string().openapi({
+      description:
+        'For a GitHub account, its GitHub no-reply address; for a work account, the one its company gives.',
+    }),
     role: RoleSchema,
     login: z
       .string()
@@ -174,6 +192,13 @@ const UserSchema = z
       .openapi({ description: 'GitHub login, for an account that signs in with GitHub.' }),
     name: z.string().nullable(),
     avatarUrl: z.string().nullable(),
+    work: z
+      .object({ provider: z.enum(WORK_PROVIDERS), company: z.string() })
+      .nullable()
+      .openapi({
+        description:
+          'For a work account of Google or Microsoft: the company that manages it, in words. It serves in the private spaces only.',
+      }),
   })
   .openapi('User');
 const PackageStatusSchema = z.enum(['published', 'pending', 'blocked', 'removed']).openapi('PackageStatus', {
@@ -622,6 +647,7 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
   const webUrl = options.webUrl?.replace(/\/+$/, '');
   const apiUrl = options.publicUrl?.replace(/\/+$/, '');
   const memory = new Memory(db);
+  const devices = new DeviceSignIns();
 
   const audit = (
     c: Context<Env>,
@@ -694,11 +720,12 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
   };
   const userDto = (u: User): z.infer<typeof UserSchema> => ({
     id: u.id,
-    email: u.email,
+    email: u.work?.email ?? u.email,
     role: u.role,
     login: u.login ?? null,
     name: u.name ?? null,
     avatarUrl: u.avatarUrl ?? null,
+    work: u.work ? { provider: providerOf(u.work.company), company: u.work.companyName } : null,
   });
   const ownerDto = (userId: number | null): z.infer<typeof OwnerSchema> | null => {
     if (userId === null) return null;
@@ -1079,16 +1106,35 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
     };
   };
 
-  mountCompany(app, {
+  // What follows a sign-in is for one person only, once.
+  app.use('/api/v1/auth/*', async (c, next) => {
+    await next();
+    if (c.req.method === 'POST') c.header('cache-control', 'no-store');
+  });
+  const signIns = {
     db,
-    company: options.company,
+    devices,
     webUrl,
-    apiUrl,
     currentUser,
     signInAttempt,
     userSchema: UserSchema,
     userDto,
-    record: (event) => void ext.auditSink.record({ at: new Date().toISOString(), ...event }),
+    record: (event: Omit<AuditEvent, 'at'>) =>
+      void ext.auditSink.record({ at: new Date().toISOString(), ...event }),
+  };
+  if (options.company && options.work)
+    throw new Error('the people of a company sign in with its directory only');
+  if (options.work && !apiUrl)
+    throw new Error('AGENTECA_PUBLIC_URL is required to sign in with Google or Microsoft');
+  mountCompany(app, { ...signIns, company: options.company, apiUrl });
+  mountWork(app, { ...signIns, work: options.work });
+  mountDevices(app, {
+    ...signIns,
+    on: options.company !== undefined || options.work !== undefined,
+    caller: (c) => {
+      const visitor = options.visitorAddress?.(c);
+      return visitor && network(visitor);
+    },
   });
 
   // --- Misc ----------------------------------------------------------------
@@ -2764,6 +2810,19 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
                 description:
                   'On the server that a company installed for itself: people sign in with its directory (`/api/v1/auth/company`), and `github` gives the addresses of its own sign-in with a code.',
               }),
+            work: z
+              .object({
+                google: z.boolean(),
+                microsoft: z.boolean(),
+                clientId: z.string(),
+                deviceCodeUrl: z.string(),
+                accessTokenUrl: z.string(),
+              })
+              .nullable()
+              .openapi({
+                description:
+                  'Sign-in with a work account, on the site (`/api/v1/auth/work/{provider}`), and the addresses of the sign-in with a code that the person then enters there.',
+              }),
             password: z.boolean(),
             spaces: z.boolean().openapi({ description: 'This server has private spaces for companies.' }),
             spacesOpen: z.boolean().openapi({
@@ -2787,6 +2846,14 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
               }
             : null,
           company: null,
+          work: options.work
+            ? {
+                google: options.work.directories.google !== undefined,
+                microsoft: options.work.directories.microsoft !== undefined,
+                clientId: DEVICE_CLIENT,
+                ...devicePlaces(apiUrl!),
+              }
+            : null,
           ...(options.company ? companyProvider(options.company, webUrl!, apiUrl!) : {}),
           password: true,
           spaces: options.spaces !== undefined,
@@ -2872,10 +2939,19 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
       },
     }),
     async (c) => {
+      const { accessToken } = c.req.valid('json');
+      if (options.work && accessToken.startsWith(GRANT_PREFIX)) {
+        const signedIn = signInAttempt(c);
+        const { token, expiresAt, user } = signInComputer(db, devices, accessToken);
+        signedIn();
+        signIns.record({ actor: user.email, action: 'auth.device.cli', outcome: 'success' });
+        // `ahub` shows who is signed in by their login: a work account has none.
+        const { login, email, ...rest } = userDto(user);
+        return c.json({ token, expiresAt, user: { ...rest, email, login: login ?? email } }, 200);
+      }
       if (!github)
         throw new HttpError(404, 'NOT_FOUND', 'sign-in with GitHub is not configured on this server');
       const signedIn = signInAttempt(c);
-      const { accessToken } = c.req.valid('json');
       const profile = await viaGitHub(() => github.appTokenProfile(accessToken));
       const user = upsertGitHubUser(db, profile, github.isAdmin(profile.login));
       signedIn();
@@ -3446,6 +3522,13 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
       const { pkg } = readablePackage(c, c.req.valid('param').id);
       if (pkg.owner_user_id === user.id)
         throw new HttpError(403, 'OWN_PACKAGE', 'you cannot rate a package you added');
+      // Reviews are public and signed: the account that a company gives is not for that.
+      if (user.work)
+        throw new HttpError(
+          403,
+          'GITHUB_ACCOUNT_REQUIRED',
+          'sign in with GitHub to rate a package: a work account only serves in the private spaces',
+        );
       if (pkg.status !== 'published')
         throw new HttpError(422, 'NOT_PUBLISHED', 'only published packages can be rated');
       if (!reviewLimiter.take(`user:${user.id}`))

@@ -460,6 +460,26 @@ export const MIGRATIONS: string[] = [
       AND NOT EXISTS (SELECT 1 FROM package_files WHERE text_id = OLD.text_id);
   END;
   `,
+  // 18: Sign-in with a work account (Google Workspace, Microsoft Entra ID) on a server for everyone. The
+  // account of someone is `directory_id`, as in migration 16; `work_company` is the company that manages it.
+  // A space can have a door for one company, and an invitation can be for one address. Who was shown out of a
+  // space does not come back by its door, not even with a new account: only a hash of who it was is kept.
+  `
+  ALTER TABLE users ADD COLUMN work_company TEXT;
+  ALTER TABLE users ADD COLUMN work_company_name TEXT;
+  ALTER TABLE users ADD COLUMN work_email TEXT;
+  ALTER TABLE users ADD COLUMN work_email_checked INTEGER NOT NULL DEFAULT 0;
+  ALTER TABLE spaces ADD COLUMN door_company TEXT;
+  ALTER TABLE spaces ADD COLUMN door_company_name TEXT;
+  ALTER TABLE space_members ADD COLUMN door_company TEXT;
+  ALTER TABLE space_invitations ADD COLUMN email TEXT COLLATE NOCASE;
+  CREATE TABLE space_shown_out (
+    space_id INTEGER NOT NULL REFERENCES spaces(id) ON DELETE CASCADE,
+    person TEXT NOT NULL,
+    at TEXT NOT NULL,
+    PRIMARY KEY (space_id, person)
+  );
+  `,
 ];
 
 /**
@@ -657,7 +677,7 @@ export interface UserRow {
   id: number;
   /** For a GitHub account, its GitHub no-reply address: Agenteca never asks for a real address. */
   email: string;
-  /** `!github` for an account that signs in with GitHub only. */
+  /** `!github` for an account that signs in with GitHub only, `!directory` with that of its company. */
   password_hash: string;
   role: 'admin' | 'editor' | 'reader';
   created_at: string;
@@ -665,11 +685,18 @@ export interface UserRow {
   github_login: string | null;
   display_name: string | null;
   avatar_url: string | null;
-  /** On a server installed by a company: who it is in its directory, when it last recognised the person… */
+  /** Who it is in the directory of their company, and when it last recognised the person… */
   directory_id: string | null;
   directory_seen_at: string | null;
   /** …and until when what it said is taken as true: nothing opens to this account after that. */
   directory_until: string | null;
+  /** For a work account of Google or Microsoft, the company that manages it (`google:acme.com`)… */
+  work_company: string | null;
+  /** …in words, to show only. */
+  work_company_name: string | null;
+  /** Its address, as the directory gives it: to show, and to recognise someone only when `checked` is 1. */
+  work_email: string | null;
+  work_email_checked: number;
 }
 
 /** Private space of a company. */
@@ -683,6 +710,9 @@ export interface SpaceRow {
   created_at: string;
   /** 1: the space of the company that installed this server, whose people come from its directory. */
   company: number;
+  /** The company whose people join by themselves (`google:acme.com`), and its name; null: nobody does. */
+  door_company: string | null;
+  door_company_name: string | null;
 }
 
 /** What people can install from the public catalog: all of it, what their space has accepted, or nothing. */
@@ -702,8 +732,10 @@ export interface SpaceInvitationRow {
   role: SpaceRole;
   /** Who it is for, in the words of the person who made it. */
   note: string | null;
-  /** GitHub login of the only person who can use it; null when whoever has the link can. */
+  /** GitHub login of the only person who can use it; without it nor `email`, whoever has the link can. */
   login: string | null;
+  /** Address of the work account of the only person who can use it. */
+  email: string | null;
   created_by: number | null;
   created_at: string;
   expires_at: string;

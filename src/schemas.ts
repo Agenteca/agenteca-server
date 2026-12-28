@@ -82,6 +82,8 @@ export const errors = {
   409: json(ErrorSchema, 'Conflict'),
   422: json(ErrorSchema, 'Unprocessable content'),
 };
+/** What a sign-in is checked with, as the site draws it: 256 bits at least. */
+export const Random = z.string().regex(/^[\w-]{43,128}$/);
 export const security = [{ bearerAuth: [] }];
 
 /** What the authentication leaves for the routes. */

@@ -72,10 +72,22 @@ export function issueToken(
   return { id: Number(info.lastInsertRowid), token, expiresAt };
 }
 
+type UserColumns = Pick<
+  UserRow,
+  | 'id'
+  | 'email'
+  | 'role'
+  | 'github_login'
+  | 'display_name'
+  | 'avatar_url'
+  | 'work_company'
+  | 'work_company_name'
+  | 'work_email'
+  | 'work_email_checked'
+>;
+
 /** The user as the access policy and the API see it. */
-export function toUser(
-  row: Pick<UserRow, 'id' | 'email' | 'role' | 'github_login' | 'display_name' | 'avatar_url'>,
-): User {
+export function toUser(row: UserColumns): User {
   return {
     id: row.id,
     email: row.email,
@@ -83,21 +95,28 @@ export function toUser(
     ...(row.github_login ? { login: row.github_login } : {}),
     ...(row.display_name ? { name: row.display_name } : {}),
     ...(row.avatar_url ? { avatarUrl: row.avatar_url } : {}),
+    ...(row.work_company
+      ? {
+          work: {
+            company: row.work_company,
+            companyName: row.work_company_name ?? row.work_company,
+            email: row.work_email,
+            emailChecked: row.work_email_checked === 1,
+          },
+        }
+      : {}),
   };
 }
 
 export function userFromToken(db: Db, token: string, now = new Date()): User | null {
   const row = db
     .prepare(
-      `SELECT u.id, u.email, u.role, u.github_login, u.display_name, u.avatar_url, u.directory_until, t.expires_at
+      `SELECT u.id, u.email, u.role, u.github_login, u.display_name, u.avatar_url, u.work_company,
+         u.work_company_name, u.work_email, u.work_email_checked, u.directory_until, t.expires_at
        FROM tokens t JOIN users u ON u.id = t.user_id WHERE t.token_hash = ?`,
     )
     .get(hashToken(token)) as
-    | (Pick<UserRow, 'id' | 'email' | 'role' | 'github_login' | 'display_name' | 'avatar_url'> & {
-        expires_at: string | null;
-        directory_until: string | null;
-      })
-    | undefined;
+    (UserColumns & { expires_at: string | null; directory_until: string | null }) | undefined;
   if (!row) return null;
   // Someone who has left the company is no longer recognised by its directory: their tokens stop by themselves.
   for (const end of [row.expires_at, row.directory_until])
@@ -157,14 +176,14 @@ export function upsertGitHubUser(
       profile.name,
       profile.avatarUrl,
     );
-  return toUser({
+  return {
     id: Number(info.lastInsertRowid),
     email,
     role,
-    github_login: profile.login,
-    display_name: profile.name,
-    avatar_url: profile.avatarUrl,
-  });
+    login: profile.login,
+    ...(profile.name ? { name: profile.name } : {}),
+    ...(profile.avatarUrl ? { avatarUrl: profile.avatarUrl } : {}),
+  };
 }
 
 export function bearerToken(request: Request): string | undefined {

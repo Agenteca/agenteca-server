@@ -620,11 +620,12 @@ describe('sign-in of ahub with a code', () => {
 
   it('ends in time, and does not fill the memory', () => {
     const devices = new DeviceSignIns();
+    const someone = { id: 1, createdAt: '2026-01-01T00:00:00.000Z' };
     const begun = devices.begin(0)!;
     expect(devices.poll(begun.deviceCode, 601_000)).toBe('expired');
-    expect(devices.answer(begun.userCode, 1, 601_000)).toBe(false);
+    expect(devices.answer(begun.userCode, someone, 601_000)).toBe(false);
     const other = devices.begin(0)!;
-    expect(devices.answer(other.userCode, 1, 1000)).toBe(true);
+    expect(devices.answer(other.userCode, someone, 1000)).toBe(true);
     const { accessToken } = devices.poll(other.deviceCode, 2000) as { accessToken: string };
     expect(devices.redeem(accessToken, 400_000)).toBeUndefined();
     let n = 0;

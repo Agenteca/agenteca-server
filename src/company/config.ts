@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { secretFrom } from '../secret-file.js';
 import { OidcClient } from './oidc.js';
 
 /** A server that a company installs for itself: its people alone enter, recognised by its directory. */
@@ -13,6 +13,14 @@ export interface CompanyOptions {
 }
 
 const DAYS = 7;
+
+/** Days before the directory is asked again about someone. */
+export function signInDays(env: NodeJS.ProcessEnv): number {
+  const days = Number(env.AGENTECA_SIGN_IN_DAYS?.trim() || DAYS);
+  if (!Number.isInteger(days) || days < 1 || days > 90)
+    throw new Error('AGENTECA_SIGN_IN_DAYS must be a number of days between 1 and 90');
+  return days;
+}
 
 /** Reads the settings of a company server; undefined for the others. */
 export function companyFromEnv(env: NodeJS.ProcessEnv): CompanyOptions | undefined {
@@ -31,16 +39,14 @@ export function companyFromEnv(env: NodeJS.ProcessEnv): CompanyOptions | undefin
     throw new Error(
       'the people of a company sign in with its directory only: remove AGENTECA_GITHUB_CLIENT_ID',
     );
+  if (get('AGENTECA_GOOGLE_CLIENT_ID') || get('AGENTECA_MICROSOFT_CLIENT_ID'))
+    throw new Error(
+      'the people of a company sign in with its directory only: give Google or Microsoft as AGENTECA_OIDC_ISSUER, and remove AGENTECA_GOOGLE_CLIENT_ID and AGENTECA_MICROSOFT_CLIENT_ID',
+    );
   const clientId = get('AGENTECA_OIDC_CLIENT_ID');
-  const secretFile = get('AGENTECA_OIDC_CLIENT_SECRET_FILE');
-  const clientSecret = secretFile
-    ? readFileSync(secretFile, 'utf8').trim()
-    : get('AGENTECA_OIDC_CLIENT_SECRET');
+  const clientSecret = secretFrom(env, 'AGENTECA_OIDC_CLIENT_SECRET');
   if (!clientId || !clientSecret)
     throw new Error('AGENTECA_OIDC_CLIENT_ID and AGENTECA_OIDC_CLIENT_SECRET (or its _FILE) are required');
-  const days = Number(get('AGENTECA_SIGN_IN_DAYS') ?? DAYS);
-  if (!Number.isInteger(days) || days < 1 || days > 90)
-    throw new Error('AGENTECA_SIGN_IN_DAYS must be a number of days between 1 and 90');
   const page = (name: string): string | undefined => {
     const url = get(name);
     if (url !== undefined && !/^https?:\/\//.test(url)) throw new Error(`${name} must be a web address`);
@@ -54,7 +60,7 @@ export function companyFromEnv(env: NodeJS.ProcessEnv): CompanyOptions | undefin
   const adminGroup = get('AGENTECA_OIDC_ADMIN_GROUP');
   return {
     name,
-    days,
+    days: signInDays(env),
     directory: new OidcClient({
       issuer,
       clientId,
