@@ -74,7 +74,7 @@ Then delete the file you downloaded, and start the server again. The backups lea
 
 ## 5. Backups
 
-Daily copy of the database at 3:15, kept 14 days (`crontab -e`):
+Daily copy of the database at 3:15, compressed, kept 14 days (`crontab -e`):
 
 ```text
 15 3 * * * cd /opt/agenteca/agenteca-server/deploy && ./backup.sh /var/backups/agenteca 14 >> /var/log/agenteca-backup.log 2>&1
@@ -89,6 +89,17 @@ docker compose cp server:/data/space.key ./space.key
 ```
 
 Without it, a restored database asks for every reading key again; nothing else is lost.
+
+To put a copy back, in place of the present database (what was written since is lost):
+
+```bash
+alias dc='docker compose -f compose.yaml -f compose.build.yaml'
+dc stop server
+gunzip -c /var/backups/agenteca/agenteca-<date>.sqlite.gz | dc run --rm --no-deps -T server sh -c 'cat > /data/restored.sqlite && rm -f /data/agenteca.sqlite-wal /data/agenteca.sqlite-shm && mv /data/restored.sqlite /data/agenteca.sqlite'
+dc start server
+```
+
+An older version of the server does not read a database that a newer one has opened: to go back to it, put back the copy made before the update too.
 
 ## 6. Update
 

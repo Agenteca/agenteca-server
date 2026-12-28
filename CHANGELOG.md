@@ -11,11 +11,15 @@ This project follows [Semantic Versioning](https://semver.org/) and the
 
 ### Fixed
 
+- The versions of a package are listed from the most recent to the oldest: those that had left the last ten came first.
 - A request that is not JSON, or of another type than the one expected, is answered 400 or 415 (`VALIDATION`) instead of 500, and no longer fills the logs.
 - A package in a GitLab subgroup, in Azure DevOps or on a Bitbucket server can be added: the address was cut after two names. Its source is kept in a form that says where the repository ends.
 
 ### Changed
 
+- The text of a file is kept once, compressed, whatever the number of versions and packages that hold it (migration 17): the database of agenteca.org held ten copies of nearly the same files, and becomes about five times smaller. The first start after the update rewrites the database, which takes some time and needs room for a second copy; an older version of the server can no longer read it.
+- The automatic refresh writes only what has changed in a package, instead of writing all its files again every six hours.
+- `deploy/backup.sh` compresses its copies (`.sqlite.gz`).
 - A translated description stays when its author changes a few words of a long text (at most one word in ten, and none that turns the sentence around, like "not" or "deprecated"). One name added to the list of AWS services put the page back into English for everyone. The text a translation was made from is now kept (migration 12).
 - The skill served to OpenCode (`/opencode/skills/`) runs `@agenteca/cli` 0.11.0: `update` and `remove` accept the names of the catalog. It also shows and installs the packs, and the extensions of the private space of a company.
 - The list and the search of the packages answer about ten times as many requests: the words to search, the ratings, the installs and the translations are kept in memory until the database changes, instead of being read and prepared again for each request. The answers are the same.

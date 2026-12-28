@@ -1,4 +1,5 @@
 import Database from 'better-sqlite3';
+import { packText } from './texts.js';
 import { textHash } from './translation.js';
 
 export type Db = Database.Database;
@@ -420,7 +421,62 @@ export const MIGRATIONS: string[] = [
     PRIMARY KEY (user_id, name)
   );
   `,
+  // 17: The text of a file is kept once, compressed, whatever the number of versions that hold it: from one
+  // version to the next nearly nothing changes, and the ten versions of a package were ten copies of it.
+  // A text goes away with the last file that uses it, however that file is erased.
+  `
+  CREATE TABLE file_texts (
+    id INTEGER PRIMARY KEY,
+    sha256 TEXT NOT NULL UNIQUE,
+    content BLOB NOT NULL
+  );
+  INSERT INTO file_texts (sha256, content)
+    SELECT sha256, pack_text(content) FROM package_files
+    WHERE id IN (SELECT MIN(id) FROM package_files WHERE content IS NOT NULL GROUP BY sha256);
+  CREATE TABLE package_files_v17 (
+    id INTEGER PRIMARY KEY,
+    version_id INTEGER NOT NULL REFERENCES package_versions(id) ON DELETE CASCADE,
+    path TEXT NOT NULL,
+    size INTEGER NOT NULL,
+    sha256 TEXT NOT NULL,
+    text_id INTEGER REFERENCES file_texts(id),
+    UNIQUE (version_id, path)
+  );
+  INSERT INTO package_files_v17 (id, version_id, path, size, sha256, text_id)
+    SELECT f.id, f.version_id, f.path, f.size, f.sha256, t.id
+    FROM package_files f LEFT JOIN file_texts t ON f.content IS NOT NULL AND t.sha256 = f.sha256;
+  DROP TABLE package_files;
+  ALTER TABLE package_files_v17 RENAME TO package_files;
+  CREATE INDEX idx_files_text ON package_files(text_id);
+  CREATE TRIGGER file_text_unused_after_delete AFTER DELETE ON package_files WHEN OLD.text_id IS NOT NULL
+  BEGIN
+    DELETE FROM file_texts WHERE id = OLD.text_id
+      AND NOT EXISTS (SELECT 1 FROM package_files WHERE text_id = OLD.text_id);
+  END;
+  CREATE TRIGGER file_text_unused_after_update AFTER UPDATE OF text_id ON package_files
+    WHEN OLD.text_id IS NOT NULL AND OLD.text_id IS NOT NEW.text_id
+  BEGIN
+    DELETE FROM file_texts WHERE id = OLD.text_id
+      AND NOT EXISTS (SELECT 1 FROM package_files WHERE text_id = OLD.text_id);
+  END;
+  `,
 ];
+
+/**
+ * Makes the file as small as what it holds, when a migration has left more than a quarter of it empty.
+ * It needs room for a second copy: without it, the file keeps its size and the empty part serves later.
+ */
+function shrink(db: Db): void {
+  const pages = (name: string): number => db.pragma(name, { simple: true }) as number;
+  if (pages('freelist_count') * 4 < pages('page_count')) return;
+  try {
+    db.exec('VACUUM');
+    db.pragma('wal_checkpoint(TRUNCATE)');
+  } catch (e) {
+    if (!(e instanceof Database.SqliteError)) throw e;
+    process.stderr.write(`the database could not be made smaller, which does no harm: ${e.message}\n`);
+  }
+}
 
 /** Opens the database (file or `:memory:`) and applies the missing migrations. */
 export function openDb(file: string): Db {
@@ -428,6 +484,10 @@ export function openDb(file: string): Db {
   // Used by migration 12.
   db.function('text_hash', { deterministic: true }, (text) =>
     typeof text === 'string' ? textHash(text) : null,
+  );
+  // Used by migration 17.
+  db.function('pack_text', { deterministic: true }, (text) =>
+    typeof text === 'string' ? packText(text) : null,
   );
   db.pragma('journal_mode = WAL');
   // Off while migrating: a table rebuild drops and renames a table that others reference
@@ -448,6 +508,7 @@ export function openDb(file: string): Db {
       );
     })();
   }
+  if (row.v < MIGRATIONS.length) shrink(db);
   const broken = db.pragma('foreign_key_check') as unknown[];
   if (broken.length > 0) throw new Error(`database references are inconsistent: ${JSON.stringify(broken)}`);
   db.pragma('foreign_keys = ON');
@@ -581,8 +642,15 @@ export interface FileRow {
   version_id: number;
   path: string;
   size: number;
+  /** Of its text; of its path and size when it has none (binary or too large). */
   sha256: string;
-  content: string | null;
+  /** Its text, in `file_texts`. */
+  text_id: number | null;
+}
+
+/** A file with its text, compressed: see `unpackText`. */
+export interface FileTextRow extends FileRow {
+  content: Buffer | null;
 }
 
 export interface UserRow {

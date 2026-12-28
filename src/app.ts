@@ -8,6 +8,7 @@ import { bodyLimit } from 'hono/body-limit';
 import { HTTPException } from 'hono/http-exception';
 import { Memory } from './memory.js';
 import { isPartial, keeper, type Match, matchDoc, parseQuery, type ReadyDoc, readyDoc } from './search.js';
+import { unpackText } from './texts.js';
 import { network, Throttle } from './throttle.js';
 import { stillTranslates, textHash, type TranslatedFrom } from './translation.js';
 import { createRoute, OpenAPIHono, z } from '@hono/zod-openapi';
@@ -28,6 +29,7 @@ import type {
   CollectionRow,
   Db,
   FileRow,
+  FileTextRow,
   PackageRow,
   ReportRow,
   ReviewRow,
@@ -63,6 +65,7 @@ import {
   parseSource,
   toolsFromSummary,
   writeIndex,
+  mostRecentFirst,
 } from './indexer.js';
 import {
   InstallGuard,
@@ -107,6 +110,9 @@ import {
 } from './schemas.js';
 
 export const API_VERSION = '0.2.0';
+
+const FILES_WITH_TEXT =
+  'SELECT f.*, t.content FROM package_files f LEFT JOIN file_texts t ON t.id = f.text_id';
 
 export interface AppOptions {
   db: Db;
@@ -2585,9 +2591,9 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
     (c) => {
       const { pkg } = readablePackage(c, c.req.valid('param').id);
       const rows = db
-        .prepare('SELECT * FROM package_versions WHERE package_id = ? ORDER BY id')
+        .prepare('SELECT * FROM package_versions WHERE package_id = ?')
         .all(pkg.id) as VersionRow[];
-      return c.json({ items: rows.map(versionDto) }, 200);
+      return c.json({ items: rows.sort(mostRecentFirst).map(versionDto) }, 200);
     },
   );
 
@@ -2637,7 +2643,7 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
             path: f.path,
             size: f.size,
             sha256: f.sha256,
-            hasContent: f.content !== null,
+            hasContent: f.text_id !== null,
           })),
           findings: JSON.parse(v.findings) as Array<z.infer<typeof FindingSchema>>,
           readme: v.readme,
@@ -2675,10 +2681,10 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
           'the files of a version blocked by the security scan are shown only to its maintainers',
         );
       const f = db
-        .prepare('SELECT * FROM package_files WHERE version_id = ? AND path = ?')
-        .get(v.id, c.req.valid('query').path) as FileRow | undefined;
+        .prepare(`${FILES_WITH_TEXT} WHERE f.version_id = ? AND f.path = ?`)
+        .get(v.id, c.req.valid('query').path) as FileTextRow | undefined;
       if (!f) throw new HttpError(404, 'NOT_FOUND', 'file not found in this version');
-      return c.json({ path: f.path, size: f.size, sha256: f.sha256, content: f.content }, 200);
+      return c.json({ path: f.path, size: f.size, sha256: f.sha256, content: unpackText(f.content) }, 200);
     },
   );
 
@@ -2708,10 +2714,17 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
           'the files of a version blocked by the security scan are shown only to its maintainers',
         );
       const files = db
-        .prepare('SELECT * FROM package_files WHERE version_id = ? ORDER BY path')
-        .all(v.id) as FileRow[];
+        .prepare(`${FILES_WITH_TEXT} WHERE f.version_id = ? ORDER BY f.path`)
+        .all(v.id) as FileTextRow[];
       return c.json(
-        { files: files.map((f) => ({ path: f.path, size: f.size, sha256: f.sha256, content: f.content })) },
+        {
+          files: files.map((f) => ({
+            path: f.path,
+            size: f.size,
+            sha256: f.sha256,
+            content: unpackText(f.content),
+          })),
+        },
         200,
       );
     },

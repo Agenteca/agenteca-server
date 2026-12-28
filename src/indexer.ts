@@ -22,7 +22,8 @@ import { mkdir, readdir, rm, statfs } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import semver from 'semver';
-import type { Db, PackageRow, PackageStatus } from './db.js';
+import type { Db, FileRow, PackageRow, PackageStatus, VersionRow } from './db.js';
+import { textStore } from './texts.js';
 
 export interface IndexerOptions {
   env?: NodeJS.ProcessEnv;
@@ -494,38 +495,7 @@ export function writeIndex(
         .run({ ...values, catalog_id: catalogId, name, owner: overrides.ownerUserId ?? null });
       packageId = Number(info.lastInsertRowid);
     }
-    for (const v of insp.versions) {
-      db.prepare('DELETE FROM package_versions WHERE package_id = ? AND ref = ?').run(packageId, v.ref);
-      const vi = db
-        .prepare(
-          `INSERT INTO package_versions (package_id, version, ref, commit_sha, tree_sha256, summary, scan_blocked, findings, indexed_at, readme)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        )
-        .run(
-          packageId,
-          v.version,
-          v.ref,
-          v.info.commit ?? null,
-          v.info.treeSha256 ?? null,
-          JSON.stringify(v.info.summary),
-          v.info.blocked ? 1 : 0,
-          JSON.stringify(v.info.findings),
-          now,
-          v.readme,
-        );
-      const insertFile = db.prepare(
-        'INSERT INTO package_files (version_id, path, size, sha256, content) VALUES (?, ?, ?, ?, ?)',
-      );
-      for (const f of v.info.files) {
-        insertFile.run(
-          Number(vi.lastInsertRowid),
-          f.path,
-          f.size,
-          sha256Hex(f.text ?? `${f.path}:${f.size}`),
-          f.text ?? null,
-        );
-      }
-    }
+    for (const v of insp.versions) writeVersion(db, packageId, v, now);
     return { id: packageId, status };
   });
   const out = write();
@@ -537,6 +507,81 @@ export function writeIndex(
     status: out.status,
     skipped: insp.skipped,
   };
+}
+
+/** Order of the versions of a package: the numbers from the last one down, then the branches. */
+export function mostRecentFirst(a: VersionRow, b: VersionRow): number {
+  const [x, y] = [semver.valid(a.version), semver.valid(b.version)];
+  if (x && y) return semver.rcompare(x, y);
+  return Number(y !== null) - Number(x !== null) || b.id - a.id;
+}
+
+/**
+ * Writes a version. The packages are read again every few hours and nearly never change: only what
+ * differs from the last reading is written, and the date of this one.
+ */
+function writeVersion(db: Db, packageId: number, v: Inspection['versions'][number], now: string): void {
+  const row = {
+    version: v.version,
+    commit_sha: v.info.commit ?? null,
+    tree_sha256: v.info.treeSha256 ?? null,
+    summary: JSON.stringify(v.info.summary),
+    scan_blocked: v.info.blocked ? 1 : 0,
+    findings: JSON.stringify(v.info.findings),
+    readme: v.readme,
+  };
+  // The same version number under another tag: what the repository says now replaces it.
+  db.prepare('DELETE FROM package_versions WHERE package_id = ? AND version = ? AND ref <> ?').run(
+    packageId,
+    v.version,
+    v.ref,
+  );
+  const before = db
+    .prepare('SELECT * FROM package_versions WHERE package_id = ? AND ref = ?')
+    .get(packageId, v.ref) as VersionRow | undefined;
+  let id: number;
+  if (!before) {
+    const info = db
+      .prepare(
+        `INSERT INTO package_versions (package_id, version, ref, commit_sha, tree_sha256, summary, scan_blocked, findings, indexed_at, readme)
+         VALUES (@package_id, @version, @ref, @commit_sha, @tree_sha256, @summary, @scan_blocked, @findings, @now, @readme)`,
+      )
+      .run({ ...row, package_id: packageId, ref: v.ref, now });
+    id = Number(info.lastInsertRowid);
+  } else {
+    id = before.id;
+    if ((Object.keys(row) as Array<keyof typeof row>).every((k) => row[k] === before[k]))
+      db.prepare('UPDATE package_versions SET indexed_at = ? WHERE id = ?').run(now, id);
+    else
+      db.prepare(
+        `UPDATE package_versions SET version=@version, commit_sha=@commit_sha, tree_sha256=@tree_sha256, summary=@summary,
+         scan_blocked=@scan_blocked, findings=@findings, indexed_at=@now, readme=@readme WHERE id=@id`,
+      ).run({ ...row, now, id });
+  }
+
+  const known = new Map(
+    (db.prepare('SELECT * FROM package_files WHERE version_id = ?').all(id) as FileRow[]).map((f) => [
+      f.path,
+      f,
+    ]),
+  );
+  const textId = textStore(db);
+  const put = db.prepare(
+    `INSERT INTO package_files (version_id, path, size, sha256, text_id) VALUES (?, ?, ?, ?, ?)
+     ON CONFLICT (version_id, path) DO UPDATE SET size = excluded.size, sha256 = excluded.sha256, text_id = excluded.text_id`,
+  );
+  for (const f of v.info.files) {
+    const text = f.text ?? null;
+    const sha256 = sha256Hex(text ?? `${f.path}:${f.size}`);
+    const old = known.get(f.path);
+    known.delete(f.path);
+    if (old && old.size === f.size && old.sha256 === sha256 && (old.text_id === null) === (text === null))
+      continue;
+    put.run(id, f.path, f.size, sha256, text === null ? null : textId(sha256, text));
+  }
+  // What is left is no longer in this version. Last: a renamed file keeps its text.
+  const gone = db.prepare('DELETE FROM package_files WHERE id = ?');
+  for (const f of known.values()) gone.run(f.id);
 }
 
 /** Reads a repository and writes its index (see `inspectSource` and `writeIndex`). */
