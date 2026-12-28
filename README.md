@@ -59,6 +59,24 @@ On first start, the server creates an administrator account. Without `AGENTECA_A
 | `AGENTECA_GITHUB_APP_WEB_URL`, `AGENTECA_GITHUB_APP_API_URL`                                         | github.com                   | Addresses of a GitHub Enterprise Server (`https://<host>` and `https://<host>/api/v3`)                                                                                                                           |
 | `AGENTECA_SPACES_PRIVATE_NETWORK`                                                                    | none                         | `1` lets the private spaces read a git server of the local network, for a server installed inside a company. Never on a public server: anyone who creates a space could reach your network                       |
 
+### Server of a company
+
+A company that installs the server for itself gives it its name and its directory. Its people alone enter; the server then has one space, its own, and no public catalog.
+
+| Variable                                                 | Default                | Purpose                                                                                                                                                                      |
+| -------------------------------------------------------- | ---------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `AGENTECA_COMPANY`                                       | none                   | Name of the company, shown on the site. `AGENTECA_WEB_URL` and `AGENTECA_PUBLIC_URL` are then required, `AGENTECA_SPACES` is not read, and sign-in with GitHub is refused    |
+| `AGENTECA_OIDC_ISSUER`                                   | none                   | Address of the directory (OpenID Connect issuer), over HTTPS                                                                                                                 |
+| `AGENTECA_OIDC_CLIENT_ID`, `AGENTECA_OIDC_CLIENT_SECRET` | none                   | Application registered in the directory, with the redirect address `<AGENTECA_WEB_URL>/auth/company/callback`. `AGENTECA_OIDC_CLIENT_SECRET_FILE` reads the secret in a file |
+| `AGENTECA_OIDC_ADMIN_GROUP`, `AGENTECA_OIDC_ADMINS`      | none                   | Who administers: a group of the directory, or comma-separated addresses, taken only when the directory says it has checked them                                              |
+| `AGENTECA_OIDC_GROUPS_CLAIM`                             | `groups`               | Claim that lists the groups of a person                                                                                                                                      |
+| `AGENTECA_OIDC_SCOPES`                                   | `openid profile email` | Scopes asked for                                                                                                                                                             |
+| `AGENTECA_OIDC_DOMAINS`                                  | none                   | Comma-separated domains accepted. Required with Google, where anyone has an account                                                                                          |
+| `AGENTECA_SIGN_IN_DAYS`                                  | `7`                    | Days (1 to 90) before the directory is asked again who the person is: at the latest then, someone who has left no longer enters                                              |
+| `AGENTECA_LEGAL_URL`, `AGENTECA_PRIVACY_URL`             | none                   | Pages of the company, linked at the bottom of the site                                                                                                                       |
+
+No account with a password is created, unless `AGENTECA_ADMIN_EMAIL` is given. Certificates signed by the company: `NODE_EXTRA_CA_CERTS` for the directory and the API of its git, `GIT_SSL_CAINFO` (a file that also holds the public authorities) for git itself.
+
 Put the server behind a TLS proxy: it does not handle HTTPS itself, and tokens travel in the `Authorization` header.
 
 ## Security

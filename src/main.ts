@@ -59,7 +59,12 @@ async function main(): Promise<void> {
       "INSERT INTO catalogs (slug, name, description, visibility, created_at) VALUES ('default', 'Catalog', 'Default catalog', 'public', ?)",
     ).run(new Date().toISOString());
   }
-  const admin = bootstrapAdmin(db, process.env.AGENTECA_ADMIN_EMAIL, process.env.AGENTECA_ADMIN_PASSWORD);
+  const company = companyFromEnv(process.env);
+  // The directory of a company says who administers: no password lies around unless one is asked for.
+  const admin =
+    company && !process.env.AGENTECA_ADMIN_EMAIL
+      ? undefined
+      : bootstrapAdmin(db, process.env.AGENTECA_ADMIN_EMAIL, process.env.AGENTECA_ADMIN_PASSWORD);
   if (admin?.generatedPassword) {
     // Shown only once: only the hash of the password is kept.
     process.stdout.write(
@@ -69,7 +74,6 @@ async function main(): Promise<void> {
     process.stdout.write(`First start — administrator account created: ${admin.email}\n`);
   }
 
-  const company = companyFromEnv(process.env);
   if (company) openCompanySpace(db, company.name);
 
   const extensions = await loadExtensions();

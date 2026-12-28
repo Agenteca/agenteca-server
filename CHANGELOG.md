@@ -5,6 +5,10 @@ This project follows [Semantic Versioning](https://semver.org/) and the
 
 ## [Unreleased]
 
+### Added
+
+- A company can install the server for itself (`AGENTECA_COMPANY`): its people alone enter, recognised by its directory with OpenID Connect (Microsoft Entra ID, Okta, Keycloak, Google Workspace and others). The directory says who comes in, who administers, and who is in which group; a team of its space can be a group of the directory. What it said is asked again after seven days (`AGENTECA_SIGN_IN_DAYS`), and an administrator can close the access of someone at once. Nothing is answered to strangers. Computers sign in with a code shown by `ahub` (RFC 8628). See « Server of a company » in the README.
+
 ### Fixed
 
 - A package in a GitLab subgroup, in Azure DevOps or on a Bitbucket server can be added: the address was cut after two names. Its source is kept in a form that says where the repository ends.
