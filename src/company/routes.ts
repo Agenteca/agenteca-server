@@ -9,7 +9,7 @@ import { type Env, ErrorSchema, errors, json, security } from '../schemas.js';
 import type { CompanyOptions } from './config.js';
 import { DeviceSignIns, POLL_SECONDS } from './device.js';
 import { OidcError } from './oidc.js';
-import { letIn } from './people.js';
+import { letIn, shut } from './people.js';
 
 export interface CompanyContext {
   db: Db;
@@ -77,6 +77,8 @@ export function mountCompany(
       return await work();
     } catch (e) {
       if (!(e instanceof OidcError)) throw e;
+      // What they opened before, when they could come in, is closed too.
+      if (e.personId !== undefined) shut(db, e.personId);
       record({ actor: null, action: 'auth.company', outcome: 'failure', details: { why: e.message } });
       const status = {
         DIRECTORY_UNAVAILABLE: 502,
@@ -111,7 +113,16 @@ export function mountCompany(
       summary: 'Page of the directory of the company where a person signs in',
       description:
         'On the server of a company. The site keeps `state`, `nonce` and the verifier in the browser of the person, and compares `state` when they come back.',
-      request: body(z.object({ state: Random, nonce: Random, challenge: Random })),
+      request: body(
+        z.object({
+          state: Random,
+          nonce: Random,
+          challenge: Random,
+          another: z.boolean().optional().openapi({
+            description: 'Ask the person who they are, even if an account is already open in the directory',
+          }),
+        }),
+      ),
       responses: {
         200: json(z.object({ url: z.string() }), 'Where to send the browser'),
         400: errors[400],

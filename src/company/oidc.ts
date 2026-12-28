@@ -15,6 +15,8 @@ export interface OidcOptions {
   groupsClaim?: string;
   /** Domains of the addresses that can sign in; required for a directory open to everyone (Google). */
   domains?: string[];
+  /** Only the people of this group come in, with the administrators. Without it, all whom the directory lets in. */
+  memberGroup?: string;
   /** People of this group administer the space of the company. */
   adminGroup?: string;
   /** So do these addresses, when the directory says that it has checked them. */
@@ -43,6 +45,8 @@ export class OidcError extends Error {
   constructor(
     readonly code: 'DIRECTORY_UNAVAILABLE' | 'DIRECTORY_REFUSED' | 'ACCOUNT_NOT_ALLOWED',
     message: string,
+    /** Whom the directory has recognised, and who cannot come in all the same. */
+    readonly personId?: string,
   ) {
     super(message);
   }
@@ -112,6 +116,8 @@ export class OidcClient {
     nonce: string;
     /** SHA-256 of the verifier that `signIn` will be given. */
     challenge: string;
+    /** Let the person say who they are again, instead of going on with the account already open there. */
+    another?: boolean | undefined;
   }): Promise<string> {
     const url = new URL((await this.discover()).authorization_endpoint);
     for (const [name, value] of Object.entries({
@@ -123,6 +129,8 @@ export class OidcClient {
       nonce: given.nonce,
       code_challenge: given.challenge,
       code_challenge_method: 'S256',
+      // Google has a word of its own for it.
+      ...(given.another ? { prompt: this.openToAll ? 'select_account' : 'login' } : {}),
     }))
       url.searchParams.set(name, value);
     return url.href;
@@ -184,7 +192,8 @@ export class OidcClient {
   }
 
   private person(subject: string, claims: Claims, groupsClaim: string): DirectoryPerson {
-    const { domains, adminGroup, adminEmails } = this.options;
+    const { domains, memberGroup, adminGroup, adminEmails } = this.options;
+    const id = `${this.issuer} ${subject}`;
     const verified = claims.email_verified === true || claims.email_verified === 'true';
     // An address that the directory has not checked is what the person wrote: it opens nothing.
     const checked = verified ? text(claims.email) : null;
@@ -192,7 +201,7 @@ export class OidcClient {
       // `hd`: the company of a Google account, which its address alone does not prove.
       const domain = this.openToAll ? text(claims.hd) : (checked?.split('@').at(-1) ?? null);
       if (!domain || !domains.some((d) => d.toLowerCase() === domain.toLowerCase()))
-        throw new OidcError('ACCOUNT_NOT_ALLOWED', 'this account is not one of the company');
+        throw new OidcError('ACCOUNT_NOT_ALLOWED', 'this account is not one of the company', id);
     }
     const listed = claims[groupsClaim];
     const groups = (Array.isArray(listed) ? listed : [listed])
@@ -201,16 +210,26 @@ export class OidcClient {
       .slice(0, MAX_GROUPS);
     const username = text(claims.preferred_username);
     const elsewhere = claims._claim_names;
+    const groupsCut =
+      typeof elsewhere === 'object' && elsewhere !== null && Object.hasOwn(elsewhere, groupsClaim);
+    const admin =
+      (adminGroup !== undefined && groups.includes(adminGroup)) ||
+      (checked !== null && (adminEmails ?? []).some((a) => a.toLowerCase() === checked.toLowerCase()));
+    if (memberGroup !== undefined && !admin && !groups.includes(memberGroup))
+      throw new OidcError(
+        'ACCOUNT_NOT_ALLOWED',
+        `this account is not in the group ${memberGroup}` +
+          (groupsCut ? ': the directory did not write all its groups' : ''),
+        id,
+      );
     return {
-      id: `${this.issuer} ${subject}`,
+      id,
       email:
         (text(claims.email) ?? (username?.includes('@') ? username : null))?.slice(0, MAX_LENGTH) ?? null,
       name: (text(claims.name) ?? username)?.slice(0, MAX_LENGTH) ?? null,
       groups: [...new Set(groups)],
-      groupsCut: typeof elsewhere === 'object' && elsewhere !== null && Object.hasOwn(elsewhere, groupsClaim),
-      admin:
-        (adminGroup !== undefined && groups.includes(adminGroup)) ||
-        (checked !== null && (adminEmails ?? []).some((a) => a.toLowerCase() === checked.toLowerCase())),
+      groupsCut,
+      admin,
     };
   }
 

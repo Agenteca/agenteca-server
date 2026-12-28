@@ -50,6 +50,7 @@ export function companyFromEnv(env: NodeJS.ProcessEnv): CompanyOptions | undefin
   const privacyUrl = page('AGENTECA_PRIVACY_URL');
   const scopes = get('AGENTECA_OIDC_SCOPES');
   const groupsClaim = get('AGENTECA_OIDC_GROUPS_CLAIM');
+  const memberGroup = get('AGENTECA_OIDC_MEMBER_GROUP');
   const adminGroup = get('AGENTECA_OIDC_ADMIN_GROUP');
   return {
     name,
@@ -62,6 +63,7 @@ export function companyFromEnv(env: NodeJS.ProcessEnv): CompanyOptions | undefin
       adminEmails: list('AGENTECA_OIDC_ADMINS'),
       ...(scopes ? { scopes } : {}),
       ...(groupsClaim ? { groupsClaim } : {}),
+      ...(memberGroup ? { memberGroup } : {}),
       ...(adminGroup ? { adminGroup } : {}),
     }),
     ...(legalUrl ? { legalUrl } : {}),

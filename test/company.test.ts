@@ -134,6 +134,28 @@ describe('sign-in with the directory of the company', () => {
     });
   });
 
+  it('asks who the person is again when they want another account', async () => {
+    const given = { redirectUri: `${WEB}/auth/company/callback`, state: 's', nonce: 'n', challenge: 'c' };
+    const prompt = async (client: OidcClient, another?: boolean) =>
+      new URL(await client.authorizeUrl({ ...given, another })).searchParams.get('prompt');
+    const client = (issuer: string) => {
+      const d = new FakeDirectory(issuer);
+      return new OidcClient({
+        issuer,
+        clientId: 'a',
+        clientSecret: 'b',
+        adminGroup: ADMINS,
+        domains: ['acme.test'],
+        fetch: d.fetch,
+      });
+    };
+    const acme = client('https://login.acme.test');
+    expect(await prompt(acme)).toBeNull();
+    expect(await prompt(acme, false)).toBeNull();
+    expect(await prompt(acme, true)).toBe('login');
+    expect(await prompt(client('https://accounts.google.com'), true)).toBe('select_account');
+  });
+
   it('lets people into the space of the company, with the role that the directory gives', async () => {
     const r = await signIn(alice);
     expect(r.status).toBe(200);
@@ -361,6 +383,31 @@ describe('who the directory can let in', () => {
     expect((await signIn(alice)).status).toBe(403);
     expect((await signIn({ ...alice, hd: 'evil.test' })).status).toBe(403);
     expect((await signIn({ ...alice, hd: 'acme.test', groups: undefined })).body.user.role).toBe('admin');
+  });
+
+  it('only the people of one group, when it is given, and the administrators', async () => {
+    await setUp({ memberGroup: '/agenteca' });
+    const carol = { ...bob, sub: 'c-3', email: 'carol@acme.test' };
+    expect((await signIn(alice)).status).toBe(200);
+    for (const groups of [undefined, [], ['agenteca'], ['/other/agenteca'], ['/agenteca/sub'], '/agenteca2'])
+      expect(await signIn({ ...carol, groups }), JSON.stringify(groups)).toMatchObject({
+        status: 403,
+        body: { error: { code: 'ACCOUNT_NOT_ALLOWED' } },
+      });
+    expect((await members()).filter((m) => m.seenAt)).toHaveLength(1);
+    expect(audits.join()).toContain('not in the group /agenteca');
+
+    // Out of the group: what was open closes at the first try to sign in, and opens again with the group.
+    const token = await session({ ...carol, groups: ['/agenteca', 'finance'] });
+    const api = (await h.call('POST', '/api/v1/tokens', { token, body: { name: 'laptop' } })).body
+      .token as string;
+    const other = await session(alice);
+    expect((await signIn({ ...carol, groups: ['finance'] })).status).toBe(403);
+    expect((await get('/api/v1/me', token)).status).toBe(401);
+    expect((await get('/api/v1/me', api)).status).toBe(401);
+    expect((await get('/api/v1/me', other)).status).toBe(200);
+    await session({ ...carol, groups: ['/agenteca'] });
+    expect((await get('/api/v1/me', api)).status).toBe(200);
   });
 
   it('administrators named by address, only when the directory has checked it', async () => {

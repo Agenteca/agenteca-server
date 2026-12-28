@@ -45,6 +45,8 @@ import { perMinute } from './throttle.js';
  *   required, and AGENTECA_SPACES is not read), AGENTECA_OIDC_ISSUER, AGENTECA_OIDC_CLIENT_ID,
  *   AGENTECA_OIDC_CLIENT_SECRET (or AGENTECA_OIDC_CLIENT_SECRET_FILE), AGENTECA_OIDC_ADMIN_GROUP or
  *   AGENTECA_OIDC_ADMINS (who administers: a group, or addresses that the directory has checked),
+ *   AGENTECA_OIDC_MEMBER_GROUP (only this group comes in, with the administrators; everyone whom the
+ *   directory lets in by default),
  *   AGENTECA_OIDC_GROUPS_CLAIM (groups), AGENTECA_OIDC_SCOPES (openid profile email), AGENTECA_OIDC_DOMAINS
  *   (required with Google), AGENTECA_SIGN_IN_DAYS (7: days before the directory is asked again),
  *   AGENTECA_LEGAL_URL, AGENTECA_PRIVACY_URL (pages of the company, linked at the bottom of the site).

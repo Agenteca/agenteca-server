@@ -2596,6 +2596,10 @@
                   "challenge": {
                     "type": "string",
                     "pattern": "^[\\w-]{43,128}$"
+                  },
+                  "another": {
+                    "type": "boolean",
+                    "description": "Ask the person who they are, even if an account is already open in the directory"
                   }
                 },
                 "required": [

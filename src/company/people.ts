@@ -99,6 +99,18 @@ export function showOut(db: Db, spaceId: number, userId: number): void {
 }
 
 /**
+ * Closes the sessions and the tokens of someone whom the directory still knows, but who no longer comes
+ * in. Their account stays, as after the days without an answer of the directory: it opens nothing.
+ */
+export function shut(db: Db, directoryId: string, now = new Date()): void {
+  db.prepare('UPDATE users SET directory_until = ? WHERE directory_id = ? AND directory_until > ?').run(
+    now.toISOString(),
+    directoryId,
+    now.toISOString(),
+  );
+}
+
+/**
  * Puts in each team that is a group of the directory the people of that group, and nobody else. To be
  * called in a transaction, after a change of the groups of someone or of the group of a team.
  */
