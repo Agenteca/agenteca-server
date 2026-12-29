@@ -8065,6 +8065,93 @@
         }
       }
     },
+    "/api/v1/outcomes": {
+      "post": {
+        "tags": [
+          "Packages"
+        ],
+        "summary": "Reports installations that failed and packages removed with ahub (anonymous count)",
+        "description": "ahub calls it when an installation fails (`reason`) or a package of this catalog is removed (no `reason`), unless the user turned the counts off. Only a total per package, day, tool and reason is stored: no account, no address, no error message, nothing about the project. Only the administrators read it. Unknown names, tools and reasons are ignored; a computer counts once a day for each.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "outcomes": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "name": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 214
+                        },
+                        "version": {
+                          "type": "string",
+                          "maxLength": 100,
+                          "description": "Not stored."
+                        },
+                        "tool": {
+                          "type": "string",
+                          "maxLength": 32,
+                          "description": "Left out when the installation failed before it was known."
+                        },
+                        "reason": {
+                          "type": "string",
+                          "maxLength": 32,
+                          "description": "Why it failed: unreachable, not-found, invalid, security, conflict, unsupported, internal."
+                        }
+                      },
+                      "required": [
+                        "name"
+                      ]
+                    },
+                    "minItems": 1,
+                    "maxItems": 50
+                  }
+                },
+                "required": [
+                  "outcomes"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Report received",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "counted": {
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "counted"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/visits": {
       "post": {
         "tags": [
@@ -8109,6 +8196,15 @@
                     "type": "string",
                     "maxLength": 300,
                     "description": "Name of the site the visitor comes from."
+                  },
+                  "missed": {
+                    "type": "boolean",
+                    "description": "The page shows a search that found nothing. Never its words."
+                  },
+                  "language": {
+                    "type": "string",
+                    "maxLength": 35,
+                    "description": "Language of the browser: its two letters count, once a day and visitor."
                   }
                 },
                 "required": [
@@ -8138,7 +8234,7 @@
         "tags": [
           "Site"
         ],
-        "summary": "Visits, clicks and installs of the last days (administrator)",
+        "summary": "Visits, clicks, installs, failures and requests of the last days (administrator)",
         "security": [
           {
             "bearerAuth": []
@@ -8188,6 +8284,10 @@
                           },
                           "installs": {
                             "type": "integer"
+                          },
+                          "missed": {
+                            "type": "integer",
+                            "description": "Searches that found nothing."
                           }
                         },
                         "required": [
@@ -8195,7 +8295,8 @@
                           "visitors",
                           "pages",
                           "clicks",
-                          "installs"
+                          "installs",
+                          "missed"
                         ]
                       }
                     },
@@ -8285,6 +8386,108 @@
                         ]
                       }
                     },
+                    "languages": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "language": {
+                            "type": "string"
+                          },
+                          "count": {
+                            "type": "integer"
+                          }
+                        },
+                        "required": [
+                          "language",
+                          "count"
+                        ]
+                      }
+                    },
+                    "requests": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "words": {
+                            "type": "string"
+                          },
+                          "count": {
+                            "type": "integer"
+                          },
+                          "lastDay": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "words",
+                          "count",
+                          "lastDay"
+                        ]
+                      }
+                    },
+                    "failures": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "page": {
+                            "type": "string"
+                          },
+                          "name": {
+                            "type": "string"
+                          },
+                          "tool": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "count": {
+                            "type": "integer"
+                          },
+                          "reason": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "page",
+                          "name",
+                          "tool",
+                          "count",
+                          "reason"
+                        ]
+                      }
+                    },
+                    "removals": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "page": {
+                            "type": "string"
+                          },
+                          "name": {
+                            "type": "string"
+                          },
+                          "tool": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "count": {
+                            "type": "integer"
+                          }
+                        },
+                        "required": [
+                          "page",
+                          "name",
+                          "tool",
+                          "count"
+                        ]
+                      }
+                    },
                     "installs": {
                       "type": "array",
                       "items": {
@@ -8366,6 +8569,10 @@
                     "clicks",
                     "installClicks",
                     "from",
+                    "languages",
+                    "requests",
+                    "failures",
+                    "removals",
                     "installs",
                     "tools",
                     "accounts",
@@ -8387,6 +8594,85 @@
           },
           "403": {
             "description": "Insufficient rights",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/requests": {
+      "post": {
+        "tags": [
+          "Site"
+        ],
+        "summary": "Someone asks for an extension that a search did not find",
+        "description": "The site sends the words of a search that found nothing when the person chooses to, where `AGENTECA_VISIT_COUNTS` is on. Only the words, the day and the number of requests are kept, one year at most: no account, no address. Words that hold an address, a link or a long number are refused.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "words": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 100
+                  }
+                },
+                "required": [
+                  "words"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Request received",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "received": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "received"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests",
             "content": {
               "application/json": {
                 "schema": {

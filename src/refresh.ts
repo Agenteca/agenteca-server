@@ -3,6 +3,7 @@ import { GitHubError, type GitHubStars } from './github.js';
 import { indexPackage, type IndexerOptions } from './indexer.js';
 import { checkRepository, REPOSITORY_CHANGED, RepositoryReader } from './repository.js';
 import { refreshStars } from './stats.js';
+import { forgetOldCounts } from './visits.js';
 
 export interface RefreshReport {
   refreshed: number;
@@ -84,9 +85,11 @@ export function startRefreshLoop(
     const s = await refreshStars(db, stars);
     log(JSON.stringify({ stars: { ...s, at: new Date().toISOString() } }));
   };
+  forgetOldCounts(db);
   const timer = setInterval(
     () =>
       exclusive(async () => {
+        forgetOldCounts(db);
         const r = await refreshAll(db, opts, undefined, stars);
         log(
           JSON.stringify({

@@ -201,12 +201,12 @@ export function installsByPackage(db: Db): Map<number, number> {
 }
 
 /**
- * Keeps one computer from inflating the counts: an install counts once per day for a given
- * caller, package and tool, and a caller counts at most `perCallerPerDay` installs a day.
+ * Keeps one computer from inflating the counts: the same thing (an install of a package for a tool, a
+ * failure, a request) counts once per day for a given caller, who counts at most `perCallerPerDay` a day.
  * Everything stays in memory and is forgotten at the end of the day; callers are only known by a
  * keyed hash whose key changes every day, so their addresses are never kept.
  */
-export class InstallGuard {
+export class DailyGuard {
   private today = '';
   private key = randomBytes(32);
   private readonly seen = new Set<string>();
@@ -214,11 +214,17 @@ export class InstallGuard {
 
   constructor(
     private readonly perCallerPerDay = 100,
-    /** Beyond this many distinct installs in a day, further ones are not counted (flood). */
+    /** Beyond this many distinct things in a day, further ones are not counted (flood). */
     private readonly maxPerDay = 1_000_000,
   ) {}
 
-  accept(caller: string, packageId: number, tool: string, now = new Date()): boolean {
+  /** The caller has already counted this today. */
+  has(caller: string, what: string): boolean {
+    const who = createHmac('sha256', this.key).update(caller).digest('base64url');
+    return this.seen.has(`${who}:${what}`);
+  }
+
+  accept(caller: string, what: string, now = new Date()): boolean {
     const d = day(now);
     if (d !== this.today) {
       this.today = d;
@@ -227,7 +233,7 @@ export class InstallGuard {
       this.perCaller.clear();
     }
     const who = createHmac('sha256', this.key).update(caller).digest('base64url');
-    const entry = `${who}:${packageId}:${tool}`;
+    const entry = `${who}:${what}`;
     if (this.seen.has(entry) || this.seen.size >= this.maxPerDay) return false;
     const n = this.perCaller.get(who) ?? 0;
     if (n >= this.perCallerPerDay) return false;

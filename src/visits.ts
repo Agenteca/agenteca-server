@@ -1,14 +1,19 @@
 /**
  * What the visitors of the site do, in totals per day: how many they are, the pages they see, the
- * buttons they use, the sites they come from. Nothing about a person is stored, nothing is written on
+ * buttons they use, the sites they come from, the language of their browser, and how many searches find
+ * nothing. Nothing about a person is stored, nothing is written on
  * their computer, and no line says what one visitor did: there are only totals.
  */
 import { createHmac, randomBytes } from 'node:crypto';
 import type { Db } from './db.js';
+import { outcomeReport, type OutcomeReport } from './outcomes.js';
+import { requestReport } from './requests.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 /** Two years, as the privacy page of the site says. */
 const KEPT_DAYS = 730;
+/** One year for the words that people chose to send. */
+const REQUESTS_KEPT_DAYS = 365;
 
 const day = (d: Date): string => d.toISOString().slice(0, 10);
 
@@ -71,6 +76,13 @@ export function siteName(host: string | undefined): string | undefined {
   return name && name.length <= 80 && /^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(name) ? name : undefined;
 }
 
+const languages = new Intl.DisplayNames(['en'], { type: 'language', fallback: 'none' });
+/** The two letters of a language that exists; its region is left out. */
+export function languageOf(tag: string | undefined): string | undefined {
+  const code = /^[a-z]{2}(?=$|-)/i.exec(tag ?? '')?.[0].toLowerCase();
+  return code && languages.of(code) ? code : undefined;
+}
+
 /** Programs that read the site by themselves, and say so. */
 const PROGRAMS = /bot\b|bot[/;]|crawl|spider|slurp|headless|lighthouse|preview|monitor|python|curl|wget/i;
 export const isProgram = (agent: string | undefined): boolean => !agent || PROGRAMS.test(agent);
@@ -107,7 +119,7 @@ export class VisitGuard {
   }
 }
 
-type Kind = 'visitor' | 'page' | 'click' | 'from';
+type Kind = 'visitor' | 'page' | 'click' | 'from' | 'language' | 'missed';
 /** Sites counted in a day: beyond, someone is inventing them. */
 const SITES_PER_DAY = 300;
 
@@ -117,22 +129,41 @@ function add(db: Db, today: string, kind: Kind, name = '', page = ''): void {
   ).run(today, kind, name, page);
 }
 
+/**
+ * Erases the totals that are too old. Called for the first page of each visitor, and at each round of the
+ * catalog: the words of a request leave in time even when nobody comes.
+ */
+export function forgetOldCounts(db: Db, now = new Date()): void {
+  const before = (days: number): string => day(new Date(now.getTime() - days * DAY_MS));
+  for (const table of ['site_counts', 'package_outcomes'])
+    db.prepare(`DELETE FROM ${table} WHERE day < ?`).run(before(KEPT_DAYS));
+  db.prepare('DELETE FROM extension_requests WHERE day < ?').run(before(REQUESTS_KEPT_DAYS));
+}
+
 /** Adds what a page has sent to the totals of the day. */
 export function recordVisit(
   db: Db,
-  visit: { page: string; click?: Click | undefined; from?: string | undefined; first: boolean },
+  visit: {
+    page: string;
+    click?: Click | undefined;
+    from?: string | undefined;
+    /** The page shows a search that found nothing, or nothing that has all its words. */
+    missed?: boolean | undefined;
+    language?: string | undefined;
+    first: boolean;
+  },
   now = new Date(),
 ): void {
   const today = day(now);
   db.transaction(() => {
     if (visit.first) {
       add(db, today, 'visitor');
-      db.prepare('DELETE FROM site_counts WHERE day < ?').run(
-        day(new Date(now.getTime() - KEPT_DAYS * DAY_MS)),
-      );
+      if (visit.language) add(db, today, 'language', visit.language);
+      forgetOldCounts(db, now);
     }
     if (visit.click) return add(db, today, 'click', visit.click, visit.page);
     add(db, today, 'page', '', visit.page);
+    if (visit.missed) add(db, today, 'missed');
     if (!visit.from) return;
     const known = db
       .prepare("SELECT COUNT(*) AS n, SUM(name = ?) AS seen FROM site_counts WHERE day = ? AND kind = 'from'")
@@ -141,14 +172,24 @@ export function recordVisit(
   })();
 }
 
-export interface VisitReport {
+export interface VisitReport extends OutcomeReport {
   /** One line per day, the oldest first, also for the days without a visit. */
-  days: Array<{ day: string; visitors: number; pages: number; clicks: number; installs: number }>;
+  days: Array<{
+    day: string;
+    visitors: number;
+    pages: number;
+    clicks: number;
+    installs: number;
+    missed: number;
+  }>;
   pages: Array<{ page: string; name: string | null; count: number }>;
   clicks: Array<{ click: string; count: number }>;
   /** Where the buttons that install were used. */
   installClicks: Array<{ page: string; name: string | null; count: number }>;
   from: Array<{ site: string; count: number }>;
+  languages: Array<{ language: string; count: number }>;
+  /** What people asked for after a search that found nothing. */
+  requests: Array<{ words: string; count: number; lastDay: string }>;
   installs: Array<{ page: string; name: string | null; count: number }>;
   tools: Array<{ tool: string; count: number }>;
   accounts: { total: number; recent: number };
@@ -162,11 +203,11 @@ export function visitReport(db: Db, days: number, now = new Date()): VisitReport
   const perDay = new Map<string, VisitReport['days'][number]>();
   for (let i = 0; i < days; i++) {
     const d = day(new Date(now.getTime() - (days - 1 - i) * DAY_MS));
-    perDay.set(d, { day: d, visitors: 0, pages: 0, clicks: 0, installs: 0 });
+    perDay.set(d, { day: d, visitors: 0, pages: 0, clicks: 0, installs: 0, missed: 0 });
   }
-  const column = { visitor: 'visitors', page: 'pages', click: 'clicks' } as const;
+  const column = { visitor: 'visitors', page: 'pages', click: 'clicks', missed: 'missed' } as const;
   for (const r of all<{ day: string; kind: keyof typeof column; n: number }>(
-    "SELECT day, kind, SUM(count) AS n FROM site_counts WHERE day >= ? AND kind <> 'from' GROUP BY day, kind",
+    "SELECT day, kind, SUM(count) AS n FROM site_counts WHERE day >= ? AND kind IN ('visitor','page','click','missed') GROUP BY day, kind",
     first,
   )) {
     const line = perDay.get(r.day);
@@ -212,6 +253,12 @@ export function visitReport(db: Db, days: number, now = new Date()): VisitReport
       "SELECT name AS site, SUM(count) AS count FROM site_counts WHERE day >= ? AND kind = 'from' GROUP BY name ORDER BY count DESC, name LIMIT 30",
       first,
     ),
+    languages: all(
+      "SELECT name AS language, SUM(count) AS count FROM site_counts WHERE day >= ? AND kind = 'language' GROUP BY name ORDER BY count DESC, name LIMIT 30",
+      first,
+    ),
+    requests: requestReport(db, first),
+    ...outcomeReport(db, first),
     installs: named(
       all(
         "SELECT '/packages/' || package_id AS page, SUM(count) AS count FROM package_installs WHERE day >= ? GROUP BY package_id ORDER BY count DESC, package_id LIMIT 20",

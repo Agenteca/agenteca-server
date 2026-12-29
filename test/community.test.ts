@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, it } from 'vitest';
-import { GitHubStars, InstallGuard, recordStars, refreshStars, trendScores } from '../src/index.js';
+import { GitHubStars, DailyGuard, recordStars, refreshStars, trendScores } from '../src/index.js';
 import { cleanupTmp, demoPackage, gitRepo, harness } from './helpers.js';
 
 afterAll(cleanupTmp);
@@ -391,11 +391,11 @@ describe('install counts', () => {
   });
 
   it('forget callers every day', () => {
-    const guard = new InstallGuard(10);
+    const guard = new DailyGuard(10);
     const day1 = new Date('2026-12-01T10:00:00Z');
-    expect(guard.accept('203.0.113.1', 1, 'claude', day1)).toBe(true);
-    expect(guard.accept('203.0.113.1', 1, 'claude', day1)).toBe(false);
-    expect(guard.accept('203.0.113.1', 1, 'claude', new Date('2026-12-02T00:00:01Z'))).toBe(true);
+    expect(guard.accept('203.0.113.1', '1:claude', day1)).toBe(true);
+    expect(guard.accept('203.0.113.1', '1:claude', day1)).toBe(false);
+    expect(guard.accept('203.0.113.1', '1:claude', new Date('2026-12-02T00:00:01Z'))).toBe(true);
   });
 });
 

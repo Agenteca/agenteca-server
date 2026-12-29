@@ -69,7 +69,7 @@ import {
   mostRecentFirst,
 } from './indexer.js';
 import {
-  InstallGuard,
+  DailyGuard,
   installsByPackage,
   installsOf,
   ratingOf,
@@ -101,7 +101,18 @@ import {
   signInComputer,
 } from './company/index.js';
 import { mountWork, providerOf, WORK_PROVIDERS, type WorkOptions } from './work/index.js';
-import { CLICKS, countedPage, isProgram, recordVisit, siteName, VisitGuard, visitReport } from './visits.js';
+import {
+  CLICKS,
+  countedPage,
+  isProgram,
+  languageOf,
+  recordVisit,
+  siteName,
+  VisitGuard,
+  visitReport,
+} from './visits.js';
+import { REASONS, type Reason, recordOutcome } from './outcomes.js';
+import { recordRequest, REQUEST_LENGTH, requestedWords } from './requests.js';
 import { HttpError } from './http-error.js';
 import {
   hasSpaces,
@@ -646,7 +657,9 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
   const signInsFrom = new RateLimiter(signInsPerAddress, 15 * 60 * 1000);
   const signInsTo = new RateLimiter(2 * signInsPerAddress, 15 * 60 * 1000);
   const reportLimiter = new RateLimiter(limits.reportsPerDay ?? 10, 24 * 60 * 60 * 1000);
-  const installGuard = new InstallGuard(limits.installsPerCallerPerDay ?? 100);
+  const installGuard = new DailyGuard(limits.installsPerCallerPerDay ?? 100);
+  const outcomeGuard = new DailyGuard(limits.installsPerCallerPerDay ?? 100);
+  const requestGuard = new DailyGuard(10);
   const visitGuard = options.visitCounts && !options.company ? new VisitGuard() : undefined;
   const webUrl = options.webUrl?.replace(/\/+$/, '');
   const apiUrl = options.publicUrl?.replace(/\/+$/, '');
@@ -3730,6 +3743,24 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
   };
   // --- Install counts -----------------------------------------------------------
 
+  const isTool = (tool: string): boolean => (ToolSchema.options as readonly string[]).includes(tool);
+  /** Finds a published package by its name, among the catalogs that the caller can read. */
+  const packageNamed = (c: Context<Env>): ((name: string) => number | undefined) => {
+    const readable = new Set(
+      (db.prepare('SELECT * FROM catalogs').all() as CatalogRow[])
+        .filter((r) => allowed(c, 'package.read', r))
+        .map((r) => r.id),
+    );
+    const find = db.prepare("SELECT id, catalog_id FROM packages WHERE name = ? AND status = 'published'");
+    return (name) => {
+      const matches = (find.all(name) as Array<{ id: number; catalog_id: number }>).filter((r) =>
+        readable.has(r.catalog_id),
+      );
+      // The same name in several catalogs: nothing says which one it is.
+      return matches.length === 1 ? matches[0]!.id : undefined;
+    };
+  };
+
   app.openapi(
     createRoute({
       method: 'post',
@@ -3767,24 +3798,71 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
     (c) => {
       const { installs } = c.req.valid('json');
       const caller = options.callerAddress?.(c) ?? '';
-      const readable = new Set(
-        (db.prepare('SELECT * FROM catalogs').all() as CatalogRow[])
-          .filter((r) => allowed(c, 'package.read', r))
-          .map((r) => r.id),
-      );
-      const tools = ToolSchema.options as readonly string[];
+      const named = packageNamed(c);
       let counted = 0;
-      for (const item of installs) {
-        if (!tools.includes(item.tool)) continue;
-        const matches = (
-          db
-            .prepare("SELECT id, catalog_id FROM packages WHERE name = ? AND status = 'published'")
-            .all(item.name) as Array<{ id: number; catalog_id: number }>
-        ).filter((r) => readable.has(r.catalog_id));
-        // The same name in several catalogs: nothing says which one was installed.
-        if (matches.length !== 1) continue;
-        if (!installGuard.accept(caller, matches[0]!.id, item.tool)) continue;
-        recordInstall(db, matches[0]!.id, item.tool);
+      for (const { name, tool } of installs) {
+        const id = isTool(tool) ? named(name) : undefined;
+        if (id === undefined || !installGuard.accept(caller, `${id}:${tool}`)) continue;
+        recordInstall(db, id, tool);
+        counted++;
+      }
+      return c.json({ counted }, 202);
+    },
+  );
+
+  app.openapi(
+    createRoute({
+      method: 'post',
+      path: '/api/v1/outcomes',
+      tags: ['Packages'],
+      summary: 'Reports installations that failed and packages removed with ahub (anonymous count)',
+      description:
+        'ahub calls it when an installation fails (`reason`) or a package of this catalog is removed (no `reason`), unless the user turned the counts off. Only a total per package, day, tool and reason is stored: no account, no address, no error message, nothing about the project. Only the administrators read it. Unknown names, tools and reasons are ignored; a computer counts once a day for each.',
+      request: {
+        body: {
+          required: true,
+          content: {
+            'application/json': {
+              schema: z.object({
+                outcomes: z
+                  .array(
+                    z.object({
+                      name: z.string().min(1).max(214),
+                      version: z.string().max(100).optional().openapi({ description: 'Not stored.' }),
+                      tool: z.string().max(32).optional().openapi({
+                        description: 'Left out when the installation failed before it was known.',
+                      }),
+                      reason: z
+                        .string()
+                        .max(32)
+                        .optional()
+                        .openapi({ description: `Why it failed: ${REASONS.join(', ')}.` }),
+                    }),
+                  )
+                  .min(1)
+                  .max(50),
+              }),
+            },
+          },
+        },
+      },
+      responses: {
+        202: json(z.object({ counted: z.number().int() }), 'Report received'),
+        400: errors[400],
+      },
+    }),
+    (c) => {
+      const { outcomes } = c.req.valid('json');
+      const caller = options.callerAddress?.(c) ?? '';
+      const named = packageNamed(c);
+      let counted = 0;
+      for (const { name, tool, reason } of outcomes) {
+        // A reason that is not of the list says nothing here, and is not a removal either.
+        if (reason !== undefined && !(REASONS as readonly string[]).includes(reason)) continue;
+        if (tool === undefined ? reason === undefined : !isTool(tool)) continue;
+        const id = named(name);
+        if (id === undefined || !outcomeGuard.accept(caller, `${id}:${tool ?? ''}:${reason ?? ''}`)) continue;
+        recordOutcome(db, id, { tool, reason: reason as Reason | undefined });
         counted++;
       }
       return c.json({ counted }, 202);
@@ -3818,6 +3896,13 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
                   .max(300)
                   .optional()
                   .openapi({ description: 'Name of the site the visitor comes from.' }),
+                missed: z
+                  .boolean()
+                  .optional()
+                  .openapi({ description: 'The page shows a search that found nothing. Never its words.' }),
+                language: z.string().max(35).optional().openapi({
+                  description: 'Language of the browser: its two letters count, once a day and visitor.',
+                }),
               }),
             },
           },
@@ -3826,7 +3911,7 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
       responses: { 204: { description: 'Received' }, 400: errors[400] },
     }),
     (c) => {
-      const { page, click, from } = c.req.valid('json');
+      const { page, click, from, missed, language } = c.req.valid('json');
       const agent = c.req.header('user-agent');
       const origin = c.req.header('origin');
       const ours = !webUrl || origin === new URL(webUrl).origin;
@@ -3841,8 +3926,59 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
       });
       const visitor = counted ? visitGuard.accept(options.callerAddress?.(c) ?? '', agent ?? '') : undefined;
       if (counted && visitor)
-        recordVisit(db, { page: counted, click, from: siteName(from), first: visitor === 'new' });
+        recordVisit(db, {
+          page: counted,
+          click,
+          from: siteName(from),
+          // Only the first page has a search.
+          missed: missed === true && counted === '/',
+          language: languageOf(language),
+          first: visitor === 'new',
+        });
       return c.body(null, 204);
+    },
+  );
+
+  app.openapi(
+    createRoute({
+      method: 'post',
+      path: '/api/v1/requests',
+      tags: ['Site'],
+      summary: 'Someone asks for an extension that a search did not find',
+      description:
+        'The site sends the words of a search that found nothing when the person chooses to, where `AGENTECA_VISIT_COUNTS` is on. Only the words, the day and the number of requests are kept, one year at most: no account, no address. Words that hold an address, a link or a long number are refused.',
+      request: {
+        body: {
+          required: true,
+          content: {
+            'application/json': { schema: z.object({ words: z.string().min(1).max(REQUEST_LENGTH) }) },
+          },
+        },
+      },
+      responses: {
+        202: json(z.object({ received: z.boolean() }), 'Request received'),
+        400: errors[400],
+        404: errors[404],
+        429: errors[429],
+      },
+    }),
+    (c) => {
+      const origin = c.req.header('origin');
+      const ours = !webUrl || origin === new URL(webUrl).origin;
+      if (!visitGuard || !ours || isProgram(c.req.header('user-agent')))
+        throw new HttpError(404, 'NOT_FOUND', 'this server takes no request for extensions here');
+      const words = requestedWords(c.req.valid('json').words);
+      if (!words)
+        throw new HttpError(
+          400,
+          'VALIDATION',
+          'say it in a few words, without an address, a link or a number',
+        );
+      const caller = options.callerAddress?.(c) ?? '';
+      if (requestGuard.accept(caller, words)) return c.json({ received: recordRequest(db, words) }, 202);
+      // Asked twice the same day: it is already there.
+      if (requestGuard.has(caller, words)) return c.json({ received: true }, 202);
+      throw new HttpError(429, 'RATE_LIMITED', 'too many requests today; try again tomorrow');
     },
   );
 
@@ -3850,12 +3986,18 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
     z.object({ page: z.string(), name: z.string().nullable(), count: z.number().int() }),
   );
   const Total = z.object({ total: z.number().int(), recent: z.number().int() });
+  const OutcomeCount = z.object({
+    page: z.string(),
+    name: z.string(),
+    tool: z.string().nullable(),
+    count: z.number().int(),
+  });
   app.openapi(
     createRoute({
       method: 'get',
       path: '/api/v1/visits',
       tags: ['Site'],
-      summary: 'Visits, clicks and installs of the last days (administrator)',
+      summary: 'Visits, clicks, installs, failures and requests of the last days (administrator)',
       security,
       request: { query: z.object({ days: z.coerce.number().int().min(1).max(365).default(30) }) },
       responses: {
@@ -3869,12 +4011,17 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
                 pages: z.number().int(),
                 clicks: z.number().int(),
                 installs: z.number().int(),
+                missed: z.number().int().openapi({ description: 'Searches that found nothing.' }),
               }),
             ),
             pages: PageCount,
             clicks: z.array(z.object({ click: z.string(), count: z.number().int() })),
             installClicks: PageCount,
             from: z.array(z.object({ site: z.string(), count: z.number().int() })),
+            languages: z.array(z.object({ language: z.string(), count: z.number().int() })),
+            requests: z.array(z.object({ words: z.string(), count: z.number().int(), lastDay: z.string() })),
+            failures: z.array(OutcomeCount.extend({ reason: z.string() })),
+            removals: z.array(OutcomeCount),
             installs: PageCount,
             tools: z.array(z.object({ tool: z.string(), count: z.number().int() })),
             accounts: Total,

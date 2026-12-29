@@ -492,6 +492,38 @@ export const MIGRATIONS: string[] = [
     PRIMARY KEY (day, kind, name, page)
   ) WITHOUT ROWID;
   `,
+  // 20: Two more kinds in the totals of the site: `language` (`name`: two letters, once a day and visitor)
+  // and `missed`, the searches that find nothing, without their words. `package_outcomes`: the
+  // installations that failed (`outcome`: the reason) and the removals (`removed`); an empty `tool` was not
+  // known. `extension_requests`: the words that people choose to send after a search that found nothing.
+  `
+  CREATE TABLE site_counts_new (
+    day TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('visitor','page','click','from','language','missed')),
+    name TEXT NOT NULL,
+    page TEXT NOT NULL,
+    count INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (day, kind, name, page)
+  ) WITHOUT ROWID;
+  INSERT INTO site_counts_new SELECT day, kind, name, page, count FROM site_counts;
+  DROP TABLE site_counts;
+  ALTER TABLE site_counts_new RENAME TO site_counts;
+  CREATE TABLE package_outcomes (
+    day TEXT NOT NULL,
+    package_id INTEGER NOT NULL REFERENCES packages(id) ON DELETE CASCADE,
+    tool TEXT NOT NULL,
+    outcome TEXT NOT NULL,
+    count INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (day, package_id, tool, outcome)
+  ) WITHOUT ROWID;
+  CREATE INDEX package_outcomes_package ON package_outcomes (package_id);
+  CREATE TABLE extension_requests (
+    day TEXT NOT NULL,
+    words TEXT NOT NULL,
+    count INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (day, words)
+  ) WITHOUT ROWID;
+  `,
 ];
 
 /**
