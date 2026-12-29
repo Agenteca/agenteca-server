@@ -70,6 +70,7 @@ services:
       AGENTECA_REFRESH_HOURS: ${AGENTECA_REFRESH_HOURS:-6}
       # Private spaces of companies: off, admins or on.
       AGENTECA_SPACES: ${AGENTECA_SPACES:-off}
+      AGENTECA_VISIT_COUNTS: ${AGENTECA_VISIT_COUNTS:-off}
       # GitHub App that reads the GitHub repositories of the spaces: all three, or none.
       AGENTECA_GITHUB_APP_CLIENT_ID: ${AGENTECA_GITHUB_APP_CLIENT_ID:-}
       AGENTECA_GITHUB_APP_CLIENT_SECRET: ${AGENTECA_GITHUB_APP_CLIENT_SECRET:-}

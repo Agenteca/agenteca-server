@@ -34,6 +34,7 @@ import { workFromEnv } from './work/index.js';
  *   AGENTECA_TRUST_PROXY (1 behind one reverse proxy: the caller address is the last X-Forwarded-For entry),
  *   AGENTECA_RATE_PER_MINUTE (1200; behind the proxy, requests one address can send per minute; 0: no limit),
  *   AGENTECA_OPENAI_APPS_CHALLENGE (domain-verification token of the OpenAI plugin directory),
+ *   AGENTECA_VISIT_COUNTS (`on` to count the visits of the site, in anonymous totals per day; `off` by default),
  *   AGENTECA_SPACES (private spaces of companies: `off` by default, `admins` when only the administrators
  *   create them, `on` for everyone), AGENTECA_SPACE_KEY_FILE (secret that encrypts the reading keys;
  *   <data>/space.key by default, created at the first start and to be saved apart from the database),
@@ -113,6 +114,7 @@ async function main(): Promise<void> {
     ...(company ? { company } : {}),
     ...(work ? { work } : {}),
     visitorAddress: forwarded,
+    visitCounts: process.env.AGENTECA_VISIT_COUNTS === 'on',
     limits: { requestsPerMinute: perMinute(process.env.AGENTECA_RATE_PER_MINUTE) },
     // Used in memory only, so that one computer counts once a day in the install counts.
     callerAddress: (c) => {

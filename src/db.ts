@@ -480,6 +480,18 @@ export const MIGRATIONS: string[] = [
     PRIMARY KEY (space_id, person)
   );
   `,
+  // 19: What the visitors of the site do, in totals per day (`AGENTECA_VISIT_COUNTS`). `kind`: `visitor`,
+  // `page` (`page`), `click` (`name` of the button, on `page`) or `from` (`name` of the site they come from).
+  `
+  CREATE TABLE site_counts (
+    day TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('visitor','page','click','from')),
+    name TEXT NOT NULL,
+    page TEXT NOT NULL,
+    count INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (day, kind, name, page)
+  ) WITHOUT ROWID;
+  `,
 ];
 
 /**

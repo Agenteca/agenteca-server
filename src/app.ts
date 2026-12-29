@@ -101,6 +101,7 @@ import {
   signInComputer,
 } from './company/index.js';
 import { mountWork, providerOf, WORK_PROVIDERS, type WorkOptions } from './work/index.js';
+import { CLICKS, countedPage, isProgram, recordVisit, siteName, VisitGuard, visitReport } from './visits.js';
 import { HttpError } from './http-error.js';
 import {
   hasSpaces,
@@ -157,6 +158,8 @@ export interface AppOptions {
    * site next to the server, the health check), which are never slowed down. Kept in memory only.
    */
   visitorAddress?: (c: Context) => string | undefined;
+  /** Counts the visits of the site, in totals per day (`src/visits.ts`). Never on the server of a company. */
+  visitCounts?: boolean;
   limits?: {
     /** Packages a maintainer (not an editor) can add per day. */
     submissionsPerDay?: number;
@@ -644,6 +647,7 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
   const signInsTo = new RateLimiter(2 * signInsPerAddress, 15 * 60 * 1000);
   const reportLimiter = new RateLimiter(limits.reportsPerDay ?? 10, 24 * 60 * 60 * 1000);
   const installGuard = new InstallGuard(limits.installsPerCallerPerDay ?? 100);
+  const visitGuard = options.visitCounts && !options.company ? new VisitGuard() : undefined;
   const webUrl = options.webUrl?.replace(/\/+$/, '');
   const apiUrl = options.publicUrl?.replace(/\/+$/, '');
   const memory = new Memory(db);
@@ -2829,6 +2833,9 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
               description:
                 'Anyone signed in can create a private space: the site then presents them to everyone.',
             }),
+            visits: z
+              .boolean()
+              .openapi({ description: 'The pages of the site say when they are seen (`/api/v1/visits`).' }),
           }),
           'Sign-in methods',
         ),
@@ -2858,6 +2865,7 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
           password: true,
           spaces: options.spaces !== undefined,
           spacesOpen: options.spaces?.creation === 'everyone',
+          visits: visitGuard !== undefined,
         },
         200,
       ),
@@ -3780,6 +3788,110 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
         counted++;
       }
       return c.json({ counted }, 202);
+    },
+  );
+
+  // --- Visits of the site ---------------------------------------------------------
+
+  app.openapi(
+    createRoute({
+      method: 'post',
+      path: '/api/v1/visits',
+      tags: ['Site'],
+      summary: 'A page of the site was seen, or one of its buttons used (anonymous count)',
+      description:
+        'The pages of the site call it, where `AGENTECA_VISIT_COUNTS` is on. Only totals per day are stored: no account, no address, no browser, nothing that links two visits. Always answers 204, also when nothing is counted.',
+      request: {
+        body: {
+          required: true,
+          content: {
+            'application/json': {
+              schema: z.object({
+                page: z
+                  .string()
+                  .min(1)
+                  .max(300)
+                  .openapi({ description: 'Path of the page, without its parameters.' }),
+                click: z.enum(CLICKS).optional(),
+                from: z
+                  .string()
+                  .max(300)
+                  .optional()
+                  .openapi({ description: 'Name of the site the visitor comes from.' }),
+              }),
+            },
+          },
+        },
+      },
+      responses: { 204: { description: 'Received' }, 400: errors[400] },
+    }),
+    (c) => {
+      const { page, click, from } = c.req.valid('json');
+      const agent = c.req.header('user-agent');
+      const origin = c.req.header('origin');
+      const ours = !webUrl || origin === new URL(webUrl).origin;
+      if (!visitGuard || !ours || isProgram(agent)) return c.body(null, 204);
+      const counted = countedPage(db, page, (id) => {
+        const row = db
+          .prepare(
+            "SELECT c.* FROM packages p JOIN catalogs c ON c.id = p.catalog_id WHERE p.id = ? AND p.status = 'published'",
+          )
+          .get(id) as CatalogRow | undefined;
+        return row?.visibility === 'public';
+      });
+      const visitor = counted ? visitGuard.accept(options.callerAddress?.(c) ?? '', agent ?? '') : undefined;
+      if (counted && visitor)
+        recordVisit(db, { page: counted, click, from: siteName(from), first: visitor === 'new' });
+      return c.body(null, 204);
+    },
+  );
+
+  const PageCount = z.array(
+    z.object({ page: z.string(), name: z.string().nullable(), count: z.number().int() }),
+  );
+  const Total = z.object({ total: z.number().int(), recent: z.number().int() });
+  app.openapi(
+    createRoute({
+      method: 'get',
+      path: '/api/v1/visits',
+      tags: ['Site'],
+      summary: 'Visits, clicks and installs of the last days (administrator)',
+      security,
+      request: { query: z.object({ days: z.coerce.number().int().min(1).max(365).default(30) }) },
+      responses: {
+        200: json(
+          z.object({
+            counting: z.boolean().openapi({ description: 'This server counts the visits of its site.' }),
+            days: z.array(
+              z.object({
+                day: z.string(),
+                visitors: z.number().int(),
+                pages: z.number().int(),
+                clicks: z.number().int(),
+                installs: z.number().int(),
+              }),
+            ),
+            pages: PageCount,
+            clicks: z.array(z.object({ click: z.string(), count: z.number().int() })),
+            installClicks: PageCount,
+            from: z.array(z.object({ site: z.string(), count: z.number().int() })),
+            installs: PageCount,
+            tools: z.array(z.object({ tool: z.string(), count: z.number().int() })),
+            accounts: Total,
+            spaces: Total,
+          }),
+          'Totals',
+        ),
+        401: errors[401],
+        403: errors[403],
+      },
+    }),
+    (c) => {
+      require(c, 'report.review');
+      return c.json(
+        { counting: visitGuard !== undefined, ...visitReport(db, c.req.valid('query').days) },
+        200,
+      );
     },
   );
 

@@ -6498,6 +6498,10 @@
                     "spacesOpen": {
                       "type": "boolean",
                       "description": "Anyone signed in can create a private space: the site then presents them to everyone."
+                    },
+                    "visits": {
+                      "type": "boolean",
+                      "description": "The pages of the site say when they are seen (`/api/v1/visits`)."
                     }
                   },
                   "required": [
@@ -6506,7 +6510,8 @@
                     "work",
                     "password",
                     "spaces",
-                    "spacesOpen"
+                    "spacesOpen",
+                    "visits"
                   ]
                 }
               }
@@ -8049,6 +8054,339 @@
           },
           "400": {
             "description": "Invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/visits": {
+      "post": {
+        "tags": [
+          "Site"
+        ],
+        "summary": "A page of the site was seen, or one of its buttons used (anonymous count)",
+        "description": "The pages of the site call it, where `AGENTECA_VISIT_COUNTS` is on. Only totals per day are stored: no account, no address, no browser, nothing that links two visits. Always answers 204, also when nothing is counted.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "page": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 300,
+                    "description": "Path of the page, without its parameters."
+                  },
+                  "click": {
+                    "type": "string",
+                    "enum": [
+                      "account",
+                      "assistant-directory",
+                      "copy",
+                      "download-linux",
+                      "download-windows",
+                      "github",
+                      "install",
+                      "open-app",
+                      "open-vscode",
+                      "other-site",
+                      "search",
+                      "select",
+                      "share",
+                      "store-jetbrains",
+                      "store-vscode"
+                    ]
+                  },
+                  "from": {
+                    "type": "string",
+                    "maxLength": 300,
+                    "description": "Name of the site the visitor comes from."
+                  }
+                },
+                "required": [
+                  "page"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Received"
+          },
+          "400": {
+            "description": "Invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "get": {
+        "tags": [
+          "Site"
+        ],
+        "summary": "Visits, clicks and installs of the last days (administrator)",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 365,
+              "default": 30
+            },
+            "required": false,
+            "name": "days",
+            "in": "query"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Totals",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "counting": {
+                      "type": "boolean",
+                      "description": "This server counts the visits of its site."
+                    },
+                    "days": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "day": {
+                            "type": "string"
+                          },
+                          "visitors": {
+                            "type": "integer"
+                          },
+                          "pages": {
+                            "type": "integer"
+                          },
+                          "clicks": {
+                            "type": "integer"
+                          },
+                          "installs": {
+                            "type": "integer"
+                          }
+                        },
+                        "required": [
+                          "day",
+                          "visitors",
+                          "pages",
+                          "clicks",
+                          "installs"
+                        ]
+                      }
+                    },
+                    "pages": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "page": {
+                            "type": "string"
+                          },
+                          "name": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "count": {
+                            "type": "integer"
+                          }
+                        },
+                        "required": [
+                          "page",
+                          "name",
+                          "count"
+                        ]
+                      }
+                    },
+                    "clicks": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "click": {
+                            "type": "string"
+                          },
+                          "count": {
+                            "type": "integer"
+                          }
+                        },
+                        "required": [
+                          "click",
+                          "count"
+                        ]
+                      }
+                    },
+                    "installClicks": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "page": {
+                            "type": "string"
+                          },
+                          "name": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "count": {
+                            "type": "integer"
+                          }
+                        },
+                        "required": [
+                          "page",
+                          "name",
+                          "count"
+                        ]
+                      }
+                    },
+                    "from": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "site": {
+                            "type": "string"
+                          },
+                          "count": {
+                            "type": "integer"
+                          }
+                        },
+                        "required": [
+                          "site",
+                          "count"
+                        ]
+                      }
+                    },
+                    "installs": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "page": {
+                            "type": "string"
+                          },
+                          "name": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "count": {
+                            "type": "integer"
+                          }
+                        },
+                        "required": [
+                          "page",
+                          "name",
+                          "count"
+                        ]
+                      }
+                    },
+                    "tools": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "tool": {
+                            "type": "string"
+                          },
+                          "count": {
+                            "type": "integer"
+                          }
+                        },
+                        "required": [
+                          "tool",
+                          "count"
+                        ]
+                      }
+                    },
+                    "accounts": {
+                      "type": "object",
+                      "properties": {
+                        "total": {
+                          "type": "integer"
+                        },
+                        "recent": {
+                          "type": "integer"
+                        }
+                      },
+                      "required": [
+                        "total",
+                        "recent"
+                      ]
+                    },
+                    "spaces": {
+                      "type": "object",
+                      "properties": {
+                        "total": {
+                          "type": "integer"
+                        },
+                        "recent": {
+                          "type": "integer"
+                        }
+                      },
+                      "required": [
+                        "total",
+                        "recent"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "counting",
+                    "days",
+                    "pages",
+                    "clicks",
+                    "installClicks",
+                    "from",
+                    "installs",
+                    "tools",
+                    "accounts",
+                    "spaces"
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Insufficient rights",
             "content": {
               "application/json": {
                 "schema": {

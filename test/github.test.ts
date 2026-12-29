@@ -143,6 +143,7 @@ describe('sign-in with GitHub', () => {
       password: true,
       spaces: false,
       spacesOpen: false,
+      visits: false,
     });
     expect(
       (await plain.call('POST', '/api/v1/auth/github', { body: { code: 'x', redirectUri: 'https://a.b/c' } }))
