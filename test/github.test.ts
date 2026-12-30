@@ -474,7 +474,7 @@ describe('automatic refresh', () => {
       await h.call('POST', '/api/v1/packages', { token: h.tokens.editor, body: { source: 'acme/demo-pack' } })
     ).body.package.id;
     await commit(repo, demoPackage('1.1.0'), 'v1.1.0');
-    expect(await refreshAll(h.db, h.indexer)).toEqual({ refreshed: 1, failed: [] });
+    expect(await refreshAll(h.db, h.indexer)).toEqual({ refreshed: 1, unchanged: 0, failed: [] });
     expect((await h.call('GET', `/api/v1/packages/${id}`)).body.latestVersion).toBe('1.1.0');
 
     const hidden = [...'evil'].map((ch) => String.fromCodePoint(0xe0000 + ch.charCodeAt(0))).join('');

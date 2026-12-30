@@ -303,6 +303,30 @@ async function inTurn<T>(read: () => Promise<T>): Promise<T> {
   }
 }
 
+/**
+ * What a reading of this source would start from: the last commit and the tags of its repository, as one
+ * hash. While it stays the same, a reading finds the same thing. Nothing is copied; `asked` keeps the
+ * answers, for the packages that share a repository.
+ */
+export async function remoteState(
+  source: string,
+  opts: IndexerOptions = {},
+  asked = new Map<string, Promise<string>>(),
+): Promise<string> {
+  const { ref } = parseSource(source);
+  const ctx = indexerContext(opts.env);
+  await settleRepository(ref, ctx.git);
+  const where = repoLocation(ref, ctx.git);
+  let state = asked.get(where);
+  if (!state) {
+    state = lsRemote(where).then(({ head, defaultBranch, tags }) =>
+      sha256Hex(JSON.stringify([head, defaultBranch, [...tags].sort()])),
+    );
+    asked.set(where, state);
+  }
+  return state;
+}
+
 /** Reads a repository: its tags, then for each version kept the manifest, the content and the scan. Nothing is executed or written. */
 export async function inspectSource(source: string, opts: IndexerOptions = {}): Promise<Inspection> {
   const where = repoLocation(parseSource(source).ref, indexerContext(opts.env).git);

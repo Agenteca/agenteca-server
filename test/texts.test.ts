@@ -85,7 +85,7 @@ describe('the texts of the files', () => {
     const [before, first] = [all(), versions()];
     const written = h.db.prepare('SELECT total_changes()').pluck();
     const start = written.get() as number;
-    expect(await refreshAll(h.db, h.indexer)).toEqual({ refreshed: 1, failed: [] });
+    expect(await refreshAll(h.db, h.indexer)).toEqual({ refreshed: 1, unchanged: 0, failed: [] });
     // The package and the date of its two versions.
     expect((written.get() as number) - start).toBe(3);
     expect(all()).toEqual(before);

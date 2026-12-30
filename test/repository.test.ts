@@ -61,7 +61,11 @@ describe('an address on GitHub that changes hands', () => {
   it('hides the package at the next round instead of publishing what the newcomer put there', async () => {
     const { h, at, github, signIn, publish, shown, reports, takeOver } = await setup();
     const id = (await publish(await signIn('alice'))).body.package.id;
-    expect(await refreshAll(h.db, h.indexer, 500, github)).toEqual({ refreshed: 1, failed: [] });
+    expect(await refreshAll(h.db, h.indexer, 500, github)).toEqual({
+      refreshed: 1,
+      unchanged: 0,
+      failed: [],
+    });
     await takeOver();
     const round = await refreshAll(h.db, h.indexer, 500, github);
     expect(round).toMatchObject({ refreshed: 0, failed: [{ name: 'demo-pack' }] });
@@ -78,7 +82,11 @@ describe('an address on GitHub that changes hands', () => {
 
     // The first repository is back at its address: the package too.
     at[SOURCE] = { id: 1001, push: ['alice'] };
-    expect(await refreshAll(h.db, h.indexer, 500, github)).toEqual({ refreshed: 1, failed: [] });
+    expect(await refreshAll(h.db, h.indexer, 500, github)).toEqual({
+      refreshed: 1,
+      unchanged: 0,
+      failed: [],
+    });
     expect(await shown(id)).toBe(200);
   });
 
@@ -159,7 +167,11 @@ describe('when GitHub does not answer', () => {
     expect((await publish(h.tokens.editor)).status).toBe(201);
     expect((await publish(h.tokens.editor, { source: 'acme/other', name: 'other' })).status).toBe(201);
     state.asked = 0;
-    expect(await refreshAll(h.db, h.indexer, 500, github)).toEqual({ refreshed: 2, failed: [] });
+    expect(await refreshAll(h.db, h.indexer, 500, github)).toEqual({
+      refreshed: 2,
+      unchanged: 0,
+      failed: [],
+    });
     expect(state.asked).toBe(1);
     state.down = false;
     // `acme/other` is not on this GitHub: nothing to compare, nothing hidden.
