@@ -34,7 +34,7 @@ export interface SpaceReaderOptions {
 }
 
 /** To be raised when the reading finds more, or otherwise, in the same files. */
-const READER = 1;
+const READER = 2;
 const COPY = 'space-';
 /** Repositories read at the same time, then those of one space. */
 const READINGS = [2, 1] as const;

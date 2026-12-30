@@ -502,6 +502,31 @@ describe('catalogue', () => {
   });
 });
 
+describe('what an installation leaves out', () => {
+  it('says it of the automations that start a script of the package, and counts the others', async () => {
+    const hook = (command: string) => ({ hooks: [{ type: 'command', command }] });
+    const plugin = await gitRepo(
+      {
+        '.claude-plugin/plugin.json': '{"name":"kit","version":"1.0.0"}',
+        'skills/s/SKILL.md': '---\nname: s\ndescription: S.\n---\n',
+        'hooks/hooks.json': JSON.stringify({ hooks: { Stop: [hook('sh ${CLAUDE_PLUGIN_ROOT}/x.sh')] } }),
+        'workflows/scan.js': "export const meta = { name: 'scan' }\n",
+      },
+      'v1.0.0',
+    );
+    const h = await harness({ 'github.com/acme/kit': plugin });
+    const { body } = await h.call('POST', '/api/v1/packages', {
+      token: h.tokens.editor,
+      body: { source: 'acme/kit' },
+    });
+    expect(body.package.contents).toMatchObject({ skills: 1, hooks: 0 });
+    const version = await h.call('GET', `/api/v1/packages/${body.package.id}/versions/1.0.0`);
+    expect(version.body.contents.hooks).toEqual([{ name: 'hooks', events: ['Stop'], notInstalled: 'all' }]);
+    expect(version.body.contents.workflows).toEqual(['scan']);
+    expect(version.body.files.map((f: { path: string }) => f.path)).toContain('workflows/scan.js');
+  });
+});
+
 describe('accounts and roles', () => {
   it('opens and closes a session, without revealing whether an account exists', async () => {
     const h = await harness();

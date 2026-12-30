@@ -57,7 +57,19 @@ export const ContentsSchema = z.object({
   agents: z.array(z.string()),
   commands: z.array(z.string()),
   instructions: z.array(z.string()),
-  hooks: z.array(z.object({ name: z.string(), events: z.array(z.string()) })),
+  hooks: z.array(
+    z.object({
+      name: z.string(),
+      events: z.array(z.string()),
+      notInstalled: z.enum(['all', 'some']).optional().openapi({
+        description: 'What ahub leaves out, since it starts a script of the package by itself',
+      }),
+    }),
+  ),
+  workflows: z
+    .array(z.string())
+    .optional()
+    .openapi({ description: 'Scripts that chain its agents, installed for Claude Code only' }),
   mcpServers: z.array(
     z.object({
       name: z.string(),
@@ -68,6 +80,9 @@ export const ContentsSchema = z.object({
     }),
   ),
 });
+/** Whether at least a part of a hook is installed. */
+export const isInstalled = (hook: { notInstalled?: 'all' | 'some' | undefined }): boolean =>
+  hook.notInstalled !== 'all';
 export const json = <T extends z.ZodTypeAny>(schema: T, description: string) => ({
   content: { 'application/json': { schema } },
   description,

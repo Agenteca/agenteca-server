@@ -134,6 +134,7 @@ import {
 import {
   ContentCountsSchema,
   ContentsSchema,
+  isInstalled,
   type Env,
   errors,
   FindingSchema,
@@ -778,7 +779,7 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
       agents: s.agents?.length ?? 0,
       commands: s.commands?.length ?? 0,
       instructions: s.instructions?.length ?? 0,
-      hooks: s.hooks?.length ?? 0,
+      hooks: s.hooks?.filter(isInstalled).length ?? 0,
       mcpServers: s.mcpServers?.length ?? 0,
     };
   };
@@ -1089,6 +1090,7 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
         commands: summary.commands,
         instructions: summary.instructions,
         hooks: summary.hooks,
+        workflows: summary.workflows,
         mcpServers: summary.mcpServers,
       },
       skipped: insp.skipped,
@@ -2723,6 +2725,7 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
             commands: summary.commands,
             instructions: summary.instructions,
             hooks: summary.hooks,
+            workflows: summary.workflows,
             mcpServers: summary.mcpServers,
           },
           files: files.map((f) => ({

@@ -20,6 +20,7 @@ import { HttpError } from '../http-error.js';
 import {
   ContentCountsSchema,
   ContentsSchema,
+  isInstalled,
   type Env,
   errors,
   FindingSchema,
@@ -509,7 +510,7 @@ export function mountSpaces(
         agents: contents.agents.length,
         commands: contents.commands.length,
         instructions: contents.instructions.length,
-        hooks: contents.hooks.length,
+        hooks: contents.hooks.filter(isInstalled).length,
         mcpServers: contents.mcpServers.length,
       },
       scan:
@@ -788,13 +789,13 @@ export function mountSpaces(
     (c) => {
       const params = c.req.valid('param');
       const { e, role, alone } = extensionOf(c, params.slug, params.id);
-      const { skills, agents, commands, instructions, hooks, mcpServers, scripts } = JSON.parse(
+      const { skills, agents, commands, instructions, hooks, workflows, mcpServers, scripts } = JSON.parse(
         e.summary,
       ) as z.infer<typeof ContentsSchema> & { scripts: string[] };
       return c.json(
         {
           ...extensionDto(e, role, params.slug, alone()),
-          contents: { skills, agents, commands, instructions, hooks, mcpServers },
+          contents: { skills, agents, commands, instructions, hooks, workflows, mcpServers },
           scripts,
           files: JSON.parse(e.files) as Array<{ path: string; size: number }>,
           findings: JSON.parse(e.findings) as Array<z.infer<typeof FindingSchema>>,
