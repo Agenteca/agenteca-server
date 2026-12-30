@@ -214,12 +214,16 @@ export function createRemoteMcp(opts: RemoteMcpOptions): McpServer {
       if (query.trim()) params.set('q', query.trim());
       if (tool) params.set('tool', tool);
       if (use) params.set('tag', use);
-      const page = await getJson<{ items: ApiPackage[]; total: number; partial?: boolean }>(
-        `/api/v1/packages?${params}`,
-      );
+      const page = await getJson<{
+        items: ApiPackage[];
+        total: number;
+        partial?: boolean;
+        corrected?: string;
+      }>(`/api/v1/packages?${params}`);
       if (!page) return error('The catalog could not be read; try again later.');
       if (page.items.length === 0) return text('No package found.', { total: 0, results: [] });
       const head =
+        (page.corrected ? `Nothing is called "${query.trim()}": results for "${page.corrected}".\n\n` : '') +
         (page.partial ? 'No package does all of this; the closest ones:\n\n' : '') +
         (page.total > page.items.length ? `${page.items.length} of ${page.total} packages:\n\n` : '');
       return text(head + page.items.map((p) => card(p, opts)).join('\n\n'), {

@@ -4699,6 +4699,10 @@
                     "partial": {
                       "type": "boolean",
                       "description": "True when no package matches the whole request `q`: the items, if any, are only the closest."
+                    },
+                    "corrected": {
+                      "type": "string",
+                      "description": "The request that was searched instead of `q`, when no package has one of its words and a known word is close to it (\"powerpint\": \"powerpoint\")."
                     }
                   },
                   "required": [

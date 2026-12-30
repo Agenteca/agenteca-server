@@ -275,6 +275,12 @@ describe('catalogue', () => {
       total: 1,
       partial: true,
     });
+    // A typing mistake: the closest known word is searched, and the answer says so.
+    expect(found.body).not.toHaveProperty('corrected');
+    const mistyped = await h.call('GET', '/api/v1/packages?q=organigrame');
+    expect(mistyped.body).toMatchObject({ total: 1, partial: false });
+    const swapped = await h.call('GET', '/api/v1/packages?q=organigarmme');
+    expect(swapped.body).toMatchObject({ total: 1, partial: false, corrected: 'organigramme' });
     // `null` removes a language; the others stay.
     await h.call('PUT', url, { token: h.tokens.editor, body: { fr: null } });
     expect((await h.call('GET', url)).body).toEqual({ en: 'Draw org charts' });

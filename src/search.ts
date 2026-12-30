@@ -4,10 +4,15 @@
 // never inside them ("hr" is not in "threat"). A package is ranked by where the request is found
 // (its name, its titles, its tags, what it contains, its texts) and by how much of it is.
 
-/** Lower case, without accents, punctuation turned into spaces. Chinese and Hindi letters are kept. */
+/**
+ * Lower case, without accents, punctuation turned into spaces. Chinese and Hindi letters are kept, and
+ * a Latin word is set apart from the Chinese around it ("做一个PPT").
+ */
 export function normalize(text: string): string {
   return text
     .toLowerCase()
+    .replace(/([\u3400-\u9fff])(?=[a-z0-9])/g, '$1 ')
+    .replace(/([a-z0-9])(?=[\u3400-\u9fff])/g, '$1 ')
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
     .replace(/[^\p{L}\p{N}\u0900-\u097f]+/gu, ' ')
@@ -24,7 +29,7 @@ const SMALL = new Set(
       'me m te t se s y n ne pas plus est sont etre ai as avoir comment moi si tout tous toute toutes quand ' +
       'the a an of to for in on at with without my your our their his her its this that these those is are be ' +
       'i we you it and or how when what some any from into by all ' +
-      'el la los las un una unos unas de del al y o en con sin por para mi mis tu tus su sus nuestro nuestra que es ' +
+      'el la los las un una unos unas de del al y o en con sin por para mi mis tu tus su sus nuestro nuestra este esta estos estas que es ' +
       'son ser como lo le les se cuando todo todos ' +
       'का के की को में से और एक है हैं मेरे मेरा मेरी अपने अपना अपनी लिए पर यह वह कैसे',
   ),
@@ -34,10 +39,20 @@ const GENERIC = new Set(
   words(
     'creer cree faire fais faire fait preparer prepare generer gerer utiliser obtenir mettre veux voudrais peux pouvoir ameliorer information informations info ' +
       'aide aider besoin trouver chercher avoir nouveau nouvelle bon bonne petit petite automatiser automatiquement ' +
-      'create make prepare generate get use manage can do does want need help me please find new good automate automatically improve ' +
+      'online take turn create make prepare generate get use manage can do does want need help me please find new good automate automatically improve ' +
       'crear preparar generar usar gestionar hacer quiero puedo ayuda necesito encontrar nuevo nueva automatizar mejorar ' +
       'skill skills extension extensions plugin plugins outil outils tool tools competence competences habilidad habilidades ' +
-      'ia ai 技能 扩展 创建 制作 生成 帮我 我想 बनाना बनाएं बनाओ मदद करना करें चाहिए तैयार स्किल',
+      'ia ai 技能 扩展 创建 制作 生成 做 帮我 我想 我的 一个 一篇 一份 一张 बनाना बनाएं बनाओ मदद करना करें चाहिए तैयार स्किल',
+  ),
+);
+
+// Words that go with any subject ("write tests", "analyser mes ventes"): the subject is what counts.
+const MINOR = new Set(
+  words(
+    'ecrire redige rediger redaction write writing draft escribir redactar 写 撰写 लिखना लिखें ' +
+      'analyser analyse analyze analysis analizar analisis 分析 विश्लेषण ' +
+      'edit edition editer modifier retoucher editar modificar 编辑 संपादित ' +
+      'query queries requete requetes consulta consultas 查询',
   ),
 );
 
@@ -48,37 +63,43 @@ const GROUPS: string[][] = [
   // Reading and writing
   ['relire', 'relecture', 'revue', 'review', 'reviewer', 'revisar', 'revisión', 'vérifier', 'critique', 'proofread', '审查', '审核', '审阅', 'समीक्षा'],
   ['corriger', 'correction', 'fix', 'proofread', 'corregir', 'réparer', '修改', 'सुधार'],
-  ['rédiger', 'rédige', 'écrire', 'rédaction', 'write', 'writing', 'writer', 'draft', 'escribir', 'redactar', 'article', 'blog', 'content', 'contenu', '写作', '撰写', 'लेखन', 'लिखना', 'लिखें'],
+  ['débugger', 'déboguer', 'debug', 'debugger', 'debugging', 'bug', 'bugs', 'dépanner', 'erreur', 'erreurs', 'error', 'errors', 'errores', 'troubleshoot', 'depurar', '调试', '修复', '错误', 'डिबग', 'त्रुटि'],
+  ['rédiger', 'rédige', 'écrire', 'rédaction', 'write', 'writing', 'writer', 'draft', 'escribir', 'redactar', 'article', 'blog', 'content', 'contenu', '写作', '撰写', '文章', '写', 'लेखन', 'लिखना', 'लिखें'],
   ['répondre', 'réponse', 'réponses', 'reply', 'respond', 'response', 'answer', 'responder', 'respuesta', '回复', 'जवाब', 'उत्तर'],
   ['résumer', 'résumé', 'synthèse', 'synthétiser', 'summarize', 'summary', 'summarise', 'resumir', 'resumen', 'digest', '总结', '摘要', 'सारांश'],
   ['traduire', 'traduction', 'traducteur', 'translate', 'translation', 'translator', 'traducir', 'traducción', '翻译', 'अनुवाद'],
-  ['transcrire', 'transcription', 'transcribe', 'transcript', 'dictée', 'speech to text', 'transcribir', 'transcripción', '转录', '转写', 'ट्रांसक्राइब'],
+  ['transcrire', 'transcription', 'transcribe', 'transcript', 'dictée', 'speech to text', 'audio to text', 'voice to text', 'audio en texte', 'audio a texto', 'transcribir', 'transcripción', '转录', '转写', 'ट्रांसक्राइब'],
   ['trier', 'tri', 'triage', 'classer', 'ranger', 'sort', 'clasificar', '分类', '整理', 'छाँटना'],
   // Documents
-  ['tableau', 'tableaux', 'tableur', 'feuille de calcul', 'spreadsheet', 'spreadsheets', 'excel', 'xlsx', 'hoja de cálculo', 'csv', 'google sheets', '表格', '电子表格', 'स्प्रेडशीट', 'एक्सेल'],
+  ['tableau', 'tableaux', 'tableur', 'feuille de calcul', 'spreadsheet', 'spreadsheets', 'sheet', 'sheets', 'excel', 'xlsx', 'hoja de cálculo', 'csv', 'google sheets', '表格', '电子表格', 'स्प्रेडशीट', 'शीट', 'एक्सेल'],
   ['word', 'docx', 'doc', '文档', 'वर्ड'],
   ['document', 'documents', 'documento', 'documentos', '文档', '文件', 'दस्तावेज़'],
   ['courrier', 'lettre', 'letter', 'carta', 'docx', '信函', 'पत्र'],
-  ['présentation', 'présentations', 'diaporama', 'slides', 'slide', 'slideshow', 'deck', 'pptx', 'powerpoint', 'presentación', '演示文稿', '演示', '幻灯片', 'प्रस्तुति', 'प्रेज़ेंटेशन'],
+  ['présentation', 'présentations', 'diaporama', 'slides', 'slide', 'slideshow', 'deck', 'ppt', 'pptx', 'powerpoint', 'presentación', '演示文稿', '演示', '幻灯片', 'प्रस्तुति', 'प्रेज़ेंटेशन'],
   ['pdf', 'pdfs', 'पीडीएफ'],
-  ['cv', 'curriculum', 'curriculum vitae', 'lettre de motivation', 'cover letter', 'hiring screener', '简历', 'रिज़्यूमे'],
+  ['lettre de motivation', 'cover letter', 'cv', 'career', 'job search', 'find a job', 'chercher un emploi', 'trouver un emploi', 'recherche d emploi', 'carta de presentación', 'buscar empleo', '求职', '找工作', '求职信', 'नौकरी'],
+  ['cv', 'curriculum', 'curriculum vitae', 'hiring screener', '简历', 'रिज़्यूमे'],
   ['schéma', 'diagramme', 'organigramme', 'diagram', 'diagrams', 'flowchart', 'drawio', 'diagrama', '图表', '流程图', 'आरेख'],
+  ['résultats trimestriels', 'rapport trimestriel', 'quarterly report', 'quarterly results', 'quarterly earnings', 'earnings', 'informe trimestral', '季度报告', 'तिमाही रिपोर्ट'],
   ['rapport', 'rapports', 'report', 'reports', 'informe', 'informes', '报告', 'रिपोर्ट'],
   ['documentation', 'docs', 'readme', 'documentación', 'technical writer', 'procédure', 'procédures', '技术文档', 'दस्तावेज़ीकरण'],
   ['base de connaissances', 'knowledge base', 'faq', 'wiki', 'kb', 'base de conocimientos', '知识库', 'ज्ञानकोष'],
   // Work
   ['contrat', 'contrats', 'contract', 'contracts', 'contrato', 'contratos', 'clause', 'cláusula', 'nda', 'accord de confidentialité', '合同', 'अनुबंध'],
   ['juridique', 'juriste', 'avocat', 'droit', 'legal', 'lawyer', 'jurídico', 'abogado', '法务', '法律', 'कानूनी'],
+  ['rgpd', 'gdpr', 'privacy', 'vie privée', 'données personnelles', 'personal data', 'confidentialité', 'privacidad', 'datos personales', '隐私', '个人数据', 'गोपनीयता'],
   ['conformité', 'compliance', 'rgpd', 'gdpr', 'cumplimiento', '合规', 'अनुपालन'],
+  ['employé', 'employés', 'salarié', 'salariés', 'employee', 'employees', 'staff', 'empleado', 'empleados', 'ressources humaines', 'human resources', 'hr', '员工', 'कर्मचारी'],
   ['rh', 'hr', 'ressources humaines', 'human resources', 'rrhh', 'recursos humanos', '人力资源', 'मानव संसाधन'],
-  ['recrutement', 'recruter', 'recrute', 'candidat', 'candidats', 'recruit', 'recruiting', 'recruitment', 'hiring', 'hire', 'candidate', 'job post', 'offre d emploi', 'embauche', 'embaucher', 'entretien d embauche', 'job interview', 'interview prep', 'contratar', 'contratación', 'selección de personal', '招聘', 'भर्ती'],
+  ['recrutement', 'recruter', 'recrute', 'candidat', 'candidats', 'recruit', 'recruiting', 'recruitment', 'hiring', 'hire', 'candidate', 'job post', 'offre d emploi', 'fiche de poste', 'job description', 'embauche', 'embaucher', 'entretien d embauche', 'job interview', 'interview prep', 'contratar', 'contratación', 'selección de personal', '招聘', 'भर्ती'],
   ['onboarding', 'intégration', 'arrivée', 'incorporación', '入职', 'ऑनबोर्डिंग'],
   ['marketing', 'campagne', 'campagnes', 'campaign', 'campaigns', 'campaña', 'publicité', 'advertising', 'ads', 'publicidad', '营销', '市场营销', 'मार्केटिंग', 'अभियान'],
-  ['réseaux sociaux', 'social media', 'social', 'linkedin', 'instagram', 'facebook', 'tiktok', 'post', 'posts', 'redes sociales', 'community manager', 'campaign', 'content creation', '社交媒体', 'सोशल मीडिया'],
-  ['newsletter', 'infolettre', 'email sequence', 'mailing', 'boletín', '简报', 'न्यूज़लेटर'],
+  ['réseaux sociaux', 'social media', 'social', 'linkedin', 'instagram', 'facebook', 'tiktok', 'post', 'posts', 'redes sociales', 'community manager', 'campaign', 'content creation', 'linkedin post', 'post linkedin', 'instagram post', 'post instagram', '社交媒体', 'सोशल मीडिया'],
+  ['newsletter', 'infolettre', 'email sequence', 'mailing', 'boletín', '电子报', '新闻通讯', 'न्यूज़लेटर'],
   ['seo', 'référencement', 'référencement naturel', 'search engine optimization', 'posicionamiento', '搜索引擎优化', 'एसईओ'],
   ['marque', 'brand', 'branding', 'marca', 'charte graphique', '品牌', 'ब्रांड'],
-  ['vendre', 'vente', 'ventes', 'commercial', 'sales', 'sell', 'prospect', 'prospects', 'prospection', 'prospecter', 'crm', 'devis', 'offre commerciale', 'proposition commerciale', 'sales proposal', 'propuesta comercial', 'vender', 'ventas', 'lead', 'leads', 'trouver des clients', 'nouveaux clients', 'find customers', 'lead generation', 'encontrar clientes', 'clientes potenciales', '销售', '获客', 'बिक्री', 'सेल्स'],
+  ['vendre', 'vente', 'ventes', 'commercial', 'sales', 'sell', 'prospect', 'prospects', 'prospection', 'prospecter', 'crm', 'devis', 'offre commerciale', 'proposition commerciale', 'sales proposal', 'propuesta comercial', 'vender', 'ventas', 'lead', 'leads', 'trouver des clients', 'nouveaux clients', 'find customers', 'lead generation', 'chercher des clients', 'get customers', 'encontrar clientes', 'buscar clientes', 'conseguir clientes', 'clientes potenciales', '销售', '获客', '找客户', 'बिक्री', 'सेल्स'],
+  ['boutique', 'boutique en ligne', 'shop', 'online shop', 'online store', 'e commerce', 'ecommerce', 'shopify', 'tienda', 'tienda online', 'tienda en línea', '网店', '电商', 'ऑनलाइन दुकान'],
   ['support', 'service client', 'relation client', 'réclamation', 'customer support', 'customer service', 'ticket', 'tickets', 'atención al cliente', 'soporte', '客服', '客户支持', 'सहायता', 'ग्राहक सेवा'],
   ['client', 'clients', 'customer', 'customers', 'cliente', 'clientes', '客户', 'ग्राहक', 'ग्राहकों'],
   ['finance', 'finances', 'financier', 'financial', 'finanzas', '财务', '金融', 'वित्त'],
@@ -86,13 +107,13 @@ const GROUPS: string[][] = [
   ['facture', 'factures', 'facturation', 'invoice', 'invoices', 'invoicing', 'factura', 'facturas', '发票', 'चालान', 'इनवॉइस'],
   ['relancer', 'relance', 'relances', 'impayé', 'impayée', 'impayés', 'reminder', 'overdue', 'chase', 'follow up', 'recordatorio', '催款', 'रिमाइंडर'],
   ['budget', 'budgets', 'trésorerie', 'cash flow', 'presupuesto', '预算', 'बजट'],
-  ['bourse', 'actions', 'investissement', 'investir', 'investment', 'equity', 'stocks', 'inversión', '投资', '股票', 'निवेश'],
+  ['bourse', 'investissement', 'investissements', 'investir', 'invest', 'investment', 'investing', 'equity research', 'equities', 'stock', 'stocks', 'stock market', 'stock analysis', 'actions en bourse', 'inversión', 'bolsa', '投资', '股票', 'निवेश'],
   ['paiement', 'paiements', 'payment', 'payments', 'stripe', 'pago', 'pagos', '支付', 'भुगतान'],
   ['petite entreprise', 'tpe', 'pme', 'auto entrepreneur', 'indépendant', 'freelance', 'small business', 'pequeña empresa', 'autónomo', '小企业', 'छोटा व्यवसाय'],
   ['entreprise', 'company', 'business', 'empresa', '公司', '企业', 'कंपनी', 'व्यवसाय'],
   ['réunion', 'réunions', 'meeting', 'meetings', 'ordre du jour', 'minutes', 'reunión', 'reuniones', '会议', 'मीटिंग', 'बैठक'],
   ['compte rendu', 'comptes rendus', 'meeting notes', 'minutes', 'status report', 'call summary', 'meeting summary', 'résumer une réunion', 'résumer mes réunions', 'résumé de réunion', 'compte rendu de réunion', 'comptes rendus de réunion', 'notes de réunion', 'summarize a meeting', 'summarize meetings', 'summarize my meetings', 'resumir una reunión', 'resumen de reunión', 'acta', '会议纪要', '总结会议', '会议记录', 'transcribe', 'meeting intelligence'],
-  ['journée', 'agenda', 'calendrier', 'calendar', 'calendario', 'tâches', 'tâche', 'tasks', 'task', 'tareas', 'todo', 'organiser', 'productivité', 'productivity', 'productividad', '日程', '任务', '效率', 'दिन', 'कार्य'],
+  ['journée', 'agenda', 'calendrier', 'calendar', 'calendario', 'tâches', 'tâche', 'tasks', 'task', 'tareas', 'todo', 'organiser', 'productivité', 'productivity', 'productividad', 'google calendar', '日程', '任务', '效率', 'दिन', 'कार्य'],
   ['projet', 'gestion de projet', 'project management', 'roadmap', 'feuille de route', 'gestión de proyectos', '项目管理', 'प्रोजेक्ट'],
   ['planifier', 'plan', 'planning', 'planificar', '规划', '计划', 'योजना'],
   ['spécification', 'spécifications', 'cahier des charges', 'specification', 'spec', 'prd', 'especificación', '规格', 'विनिर्देश'],
@@ -102,30 +123,102 @@ const GROUPS: string[][] = [
   ['fiable', 'vérifier', 'verify', 'sources', 'fact check', 'fact checking', 'doublecheck', 'verificar', '核实', 'सत्यापन'],
   ['objectif', 'objectifs', 'goal', 'goals', 'objetivo', 'objetivos', '目标', 'लक्ष्य'],
   // Data
-  ['données', 'data', 'datos', 'statistiques', 'statistics', 'dashboard', 'tableau de bord', 'tableaux de bord', '数据', 'डेटा'],
+  ['données', 'data', 'datos', 'data analysis', 'data analytics', 'analyze data', 'analyse de données', 'analyser des données', 'analyser mes données', 'análisis de datos', 'analizar datos', '数据分析', '分析数据', 'डेटा विश्लेषण', 'statistiques', 'statistics', 'dashboard', 'tableau de bord', 'tableaux de bord', '数据', 'डेटा'],
   ['graphique', 'graphiques', 'chart', 'charts', 'data visualization', 'visualization', 'gráfico', 'gráficos', '图表', 'चार्ट'],
   ['analyser', 'analyse', 'analysis', 'analyze', 'analizar', 'análisis', '分析', 'विश्लेषण'],
   ['base de données', 'bases de données', 'database', 'databases', 'sql', 'postgres', 'postgresql', 'base de datos', 'bases de datos', '数据库', 'डेटाबेस'],
   // Pictures, sound, look
-  ['design', 'maquette', 'maquettes', 'mockup', 'interface', 'ui', 'ux', 'diseño', 'maqueta', '设计', 'डिज़ाइन'],
-  ['image', 'images', 'illustration', 'illustrations', 'dessin', 'dessiner', 'art', 'poster', 'affiche', 'flyer', 'logo', 'imagen', 'imágenes', 'cartel', 'visuel', 'canvas', '图片', '海报', '图像', 'चित्र', 'पोस्टर', 'छवि'],
-  ['voix', 'voix off', 'voice', 'voiceover', 'speech', 'text to speech', 'audio', 'podcast', 'narration', 'voz', '语音', 'आवाज़'],
+  ['design', 'maquette', 'maquettes', 'mockup', 'interface', 'ui', 'ux', 'diseño', 'diseñar', 'maqueta', '设计', 'डिज़ाइन'],
+  ['image', 'images', 'photo', 'photos', 'foto', 'fotos', '照片', 'फ़ोटो', 'illustration', 'illustrations', 'dessin', 'dessiner', 'art', 'poster', 'affiche', 'flyer', 'logo', 'imagen', 'imágenes', 'cartel', 'visuel', 'canvas', '图片', '海报', '图像', 'चित्र', 'पोस्टर', 'छवि'],
+  ['voix', 'voix off', 'voice', 'voiceover', 'speech', 'text to speech', 'texte en audio', 'texto a voz', 'audio', 'podcast', 'narration', 'voz', '语音', 'आवाज़'],
   ['vidéo', 'vidéos', 'video', 'videos', 'remotion', '视频', 'वीडियो'],
   ['capture d écran', 'captures d écran', 'screenshot', 'screenshots', 'captura de pantalla', '截图', 'स्क्रीनशॉट'],
   // Web and software
   ['site', 'site web', 'site internet', 'website', 'websites', 'landing page', 'page web', 'pages web', 'web page', 'sitio web', 'página web', 'frontend', 'web', '网站', '网页', 'वेबसाइट'],
-  ['navigateur', 'browser', 'navegador', 'scraping', 'scrape', 'scraper', '浏览器', 'ब्राउज़र'],
+  ['navigateur', 'browser', 'navegador', '浏览器', 'ब्राउज़र'],
+  ['scraping', 'web scraping', 'scrape', 'scraper', 'crawl', 'crawler', 'crawling', 'collect data', 'collect web data', 'collecter des données', 'extraire des données', 'extraer datos', '抓取', '爬虫', 'स्क्रैपिंग'],
+  ['deep research', 'web search', 'search the web', 'recherche approfondie', 'recherche web', 'rechercher sur internet', 'chercher sur internet', 'recherche sur internet', 'investigación profunda', 'buscar en internet', '深度研究', '网络搜索', '上网搜索', 'वेब खोज'],
   ['application mobile', 'applications mobiles', 'mobile app', 'mobile', 'iphone', 'android', 'ios', 'aplicación móvil', 'móvil', '手机应用', '移动应用', 'मोबाइल ऐप', 'मोबाइल'],
   ['code', 'codigo', 'coder', 'programme', 'programmer', 'programmation', 'programming', 'développer', 'développement', 'development', 'desarrollo', '代码', 'कोड'],
   ['test', 'tests', 'tester', 'testing', 'prueba', 'pruebas', 'probar', 'qa', '测试', 'परीक्षण', 'टेस्ट'],
+  ['commit', 'commits', 'commit message', 'commit messages', 'save my code', 'sauvegarder mon code', 'enregistrer mon code', 'guardar mi código', 'message de commit', 'messages de commit', 'mensaje de commit', '提交信息'],
+  ['github actions', 'ci cd', 'continuous integration', 'intégration continue', 'integración continua', '持续集成'],
+  ['javascript', 'js', 'typescript', 'ts', 'node js', 'nodejs'],
+  ['kubernetes', 'k8s', 'kubectl', 'aks'],
+  ['google drive', 'onedrive', 'sharepoint', 'dropbox'],
   ['git', 'github', 'pull request', 'pull requests', 'pr', 'commit', 'merge', 'fusion', 'fusionner', 'branche', 'branch', '拉取请求'],
-  ['sécurité', 'security', 'seguridad', 'vulnérabilité', 'vulnerability', 'faille', 'failles', '安全', 'सुरक्षा'],
+  ['performance', 'performances', 'plus rapide', 'rapide', 'fast', 'faster', 'speed', 'speed up', 'vitesse', 'lent', 'slow', 'optimiser', 'optimize', 'optimise', 'optimization', 'rendimiento', 'más rápido', 'optimizar', '性能', '优化', 'गति', 'प्रदर्शन'],
+  ['sécurité', 'security', 'seguridad', 'security audit', 'security review', 'audit de sécurité', 'auditoría de seguridad', '安全审计', 'vulnérabilité', 'vulnerability', 'faille', 'failles', '安全', 'सुरक्षा'],
   ['déployer', 'deploy', 'deployment', 'déploiement', 'mettre en ligne', 'mise en ligne', 'publier', 'desplegar', 'hébergement', 'héberger', 'hosting', '部署', 'डिप्लॉय'],
   ['refactoriser', 'refactoring', 'refactor', 'simplifier', 'simplify', 'refactorizar', '重构', 'रीफ़ैक्टर'],
+  // Trades and services of the catalog
+  ['devis', 'quote', 'quotes', 'quotation', 'proposal', 'cotización', '报价', '报价单', 'कोटेशन'],
+  ['formulaire', 'formulaires', 'form', 'forms', 'formulario', 'formularios', '表单', 'फ़ॉर्म'],
+  ['sondage', 'sondages', 'enquête', 'questionnaire', 'survey', 'surveys', 'encuesta', 'encuestas', 'typeform', 'jotform', 'tally', '问卷', 'सर्वेक्षण'],
+  ['signature', 'signer', 'sign', 'esign', 'firma', 'firmar', '签名', '签署', 'हस्ताक्षर'],
+  ['litige', 'litiges', 'procès', 'contentieux', 'litigation', 'lawsuit', 'lawsuits', 'dispute', 'litigio', 'juicio', '诉讼', 'मुकदमा', 'मुकदमे'],
+  ['brevet', 'brevets', 'patent', 'patents', 'trademark', 'trademarks', 'copyright', 'propriété intellectuelle', 'intellectual property', 'patente', 'patentes', '专利', '商标', 'पेटेंट', 'ट्रेडमार्क'],
+  ['licenciement', 'congé', 'congés', 'leave', 'dismissal', 'termination', 'despido', 'vacaciones', '解雇', '休假', 'छुट्टी'],
+  ['entretien annuel', 'évaluation annuelle', 'performance review', 'performance reviews', 'appraisal', 'evaluación de desempeño', '绩效评估'],
+  ['paie', 'fiche de paie', 'bulletin de paie', 'salaire', 'salaires', 'payroll', 'salary', 'salaries', 'compensation', 'nómina', 'salario', '工资', 'वेतन'],
+  ['note de frais', 'notes de frais', 'dépenses', 'expense', 'expenses', 'expense report', 'expense reports', 'gastos', '报销', '费用', 'खर्च'],
+  ['prévision', 'prévisions', 'forecast', 'forecasts', 'forecasting', 'projection', 'projections', 'previsión', 'previsiones', '预测', 'पूर्वानुमान'],
+  ['valorisation', 'valuation', 'valuations', 'valoración', '估值', 'मूल्यांकन'],
+  ['appel d offres', 'appels d offres', 'marché public', 'marchés publics', 'tender', 'tenders', 'government contracts', 'licitación', 'licitaciones', '招标', 'निविदा'],
+  ['immobilier', 'real estate', 'inmobiliaria', '房地产', 'रियल एस्टेट'],
+  ['colis', 'livraison', 'expédition', 'expédier', 'parcel', 'parcels', 'shipping', 'shipment', 'shipments', 'delivery', 'paquete', 'paquetes', 'envío', 'envíos', '包裹', '快递', '物流', 'पार्सल'],
+  ['abonnement', 'abonnements', 'subscription', 'subscriptions', 'suscripción', 'suscripciones', '订阅', 'सदस्यता'],
+  ['rendez vous', 'prise de rendez vous', 'appointment', 'appointments', 'booking', 'scheduling', 'cita', 'citas', '预约', 'अपॉइंटमेंट'],
+  ['facebook ads', 'meta ads', 'instagram ads', 'google ads', 'publicité facebook', 'publicité en ligne', 'online ads', 'anuncios', 'ad campaign', '广告', 'विज्ञापन'],
+  ['notes', 'note', 'prise de notes', 'note taking', 'notas', 'apuntes', '笔记', 'नोट्स'],
+  ['fichier', 'fichiers', 'file', 'files', 'archivo', 'archivos', '文件', 'फ़ाइल', 'फ़ाइलें'],
+  ['appel', 'appels', 'téléphone', 'call', 'calls', 'phone', 'llamada', 'llamadas', '电话', 'कॉल'],
+  ['études', 'étudier', 'étudiant', 'examen', 'examens', 'study', 'student', 'exam', 'exams', 'estudiar', 'estudiante', '学习', '考试', 'पढ़ाई', 'परीक्षा'],
+  ['mathématiques', 'maths', 'math', 'mathematics', 'matemáticas', '数学', 'गणित'],
+  ['bibliographie', 'citation', 'citations', 'bibliography', 'references', 'références', 'papers', 'literature review', 'revue de littérature', 'articles scientifiques', 'bibliografía', '文献', '参考文献', 'संदर्भ'],
+  ['génome', 'génétique', 'adn', 'dna', 'rna', 'genome', 'genomics', 'genetics', 'sequencing', 'genoma', 'genética', '基因', '基因组', 'जीनोम'],
+  ['3d', 'cad', 'impression 3d', '3d printing', 'modèle 3d', '3d model', 'impresión 3d', '三维', '3d 打印'],
+  ['plan de maison', 'plan d appartement', 'floor plan', 'floor plans', 'house plan', 'building', 'bâtiment', 'plano de casa', '户型图', '平面图', 'फ़्लोर प्लान'],
+  ['jeu', 'jeux', 'jeu vidéo', 'jeux vidéo', 'game', 'games', 'video game', 'videojuego', 'videojuegos', 'juego', '游戏', 'गेम'],
+  ['carte', 'cartes', 'itinéraire', 'itinéraires', 'map', 'maps', 'directions', 'mapa', 'mapas', '地图', 'नक्शा', 'मानचित्र'],
+  // Building and running software
+  ['api', 'apis', 'rest api', 'api rest', 'endpoint', 'endpoints', '接口', 'एपीआई'],
+  ['connexion', 'se connecter', 'page de connexion', 'login', 'login page', 'log in', 'sign in', 'signin', 'authentification', 'authentication', 'auth', 'sso', 'mot de passe', 'mots de passe', 'password', 'passwords', 'inicio de sesión', 'iniciar sesión', 'autenticación', 'contraseña', '登录', '登录页面', '身份验证', '密码', 'लॉगिन', 'पासवर्ड'],
+  ['panne', 'pannes', 'incident', 'incidents', 'outage', 'outages', 'caída', 'incidente', 'incidentes', 'on call', 'astreinte', '故障', '事故', 'घटना'],
+  ['surveillance', 'supervision', 'monitoring', 'monitor', 'observability', 'observabilité', 'logs', 'log', 'metrics', 'métriques', 'alertes', 'alerts', 'monitoreo', 'monitorización', 'registros', '监控', '日志', 'निगरानी'],
+  ['a b test', 'ab test', 'ab testing', 'a b testing', 'a b tests', 'experiment', 'experiments', 'feature flag', 'feature flags', 'pruebas a b', 'a b 测试'],
+  ['analytics', 'product analytics', 'web analytics', 'audience', 'trafic', 'traffic', 'visiteurs', 'visitors', 'statistiques du site', 'website traffic', 'analítica', 'visitantes', '流量', '访客', 'एनालिटिक्स'],
+  ['test d intrusion', 'tests d intrusion', 'pentest', 'penetration test', 'penetration testing', 'pruebas de penetración', '渗透测试', 'vulnerabilities', 'attack', 'attacks'],
+  ['base vectorielle', 'vector database', 'vector search', 'semantic search', 'rag', 'embeddings', 'recherche sémantique', 'búsqueda semántica', '向量数据库', '语义搜索'],
+  ['apprentissage automatique', 'machine learning', 'deep learning', 'ml', 'aprendizaje automático', 'data science', 'datasets', 'modèle d ia', '机器学习', '深度学习', 'मशीन लर्निंग'],
+  ['file de messages', 'message queue', 'streaming', 'event streaming', 'queue', 'kafka', 'cola de mensajes', '消息队列'],
+  ['infrastructure', 'infrastructure as code', 'iac', 'infraestructura', '基础设施'],
+  ['cloud', 'nuage', 'nube', '云', 'क्लाउड'],
+  ['architecture', 'architecture logicielle', 'software architecture', 'arquitectura', '架构', 'आर्किटेक्चर'],
+  ['code ancien', 'vieux code', 'legacy', 'legacy code', 'moderniser', 'modernize', 'modernisation', 'migration', 'migrer', 'migrate', 'código heredado', '遗留代码', '迁移'],
+  ['accessibilité', 'accessibility', 'accessible', 'wcag', 'a11y', 'accesibilidad', '无障碍', 'सुलभता'],
+  ['chatbot', 'chatbots', 'bot', 'bots', 'agent conversationnel', 'voice agent', '聊天机器人', 'चैटबॉट'],
+  ['notes de version', 'release notes', 'changelog', 'notas de la versión', '发布说明', '更新日志'],
   // What the catalog is about
   ['créer', 'création', 'create', 'creator', 'crear', '创建', 'बनाना'],
   ['compétence', 'compétences', 'skill', 'skills', 'habilidad', 'habilidades', '技能', 'स्किल'],
   ['agent', 'agents', 'subagent', 'assistant', 'agente', 'agentes', '智能体', 'एजेंट'],
+];
+// A product of a group: someone who names it wants that one, and the rest of the group only failing that.
+const PRODUCTS = new Set(
+  ['gmail', 'outlook', 'google calendar', 'google drive', 'onedrive', 'sharepoint', 'dropbox'].concat([
+    'linkedin',
+    'instagram',
+    'facebook',
+    'tiktok',
+    'stripe',
+  ]),
+);
+// Two needs that make a third when asked together, in any language: "rapport de réunion", "बैठक का सारांश".
+const TOGETHER: Array<[string, string, string]> = [
+  ['reunion', 'resumer', 'compte rendu'],
+  ['reunion', 'rapport', 'compte rendu'],
+  ['reunion', 'notes', 'compte rendu'],
 ];
 /** Every form (a word or a phrase, normalized), with those that stand for it. */
 const SYNONYMS = new Map<string, Set<string>>();
@@ -154,12 +247,18 @@ function splitCjk(word: string): string[] {
     }
   }
   // What is left between known words is mostly small words (我的, 一个): kept only when nothing is known.
-  return found.length > 0 ? found : [word];
+  if (found.length > 0) return found;
+  // Most Chinese words have two characters: an unknown run of four or six is read two by two.
+  return word.length > 2 && word.length % 2 === 0 ? word.match(/../gu)! : [word];
 }
 
 /** A word or a phrase of the request. */
 export interface Term {
   word: string;
+  /** Says how rather than what: it helps to rank, and a package may do without it. */
+  minor?: boolean;
+  /** The name of a product: its synonyms count for little. */
+  product?: boolean;
   /** Words and phrases that mean the same, in every language. */
   synonyms: string[];
   /** Beginning shared by the forms of a long word ("résumer", "résumé"). */
@@ -170,10 +269,17 @@ export interface Term {
 export interface Query {
   whole: string;
   terms: Term[];
+  /** Every single word that the request stands for. */
+  forms: Set<string>;
 }
 
+// "my resume" is a CV; "résumé" with its accents is a summary, and so is "resume" before an article ("resume
+// este documento").
+const RESUME =
+  /(?<!\p{L})resume(?!\p{L})(?! (?:un|une|le|la|les|l|ce|cet|cette|ces|mon|ma|mes|de|du|des|moi|el|los|las|una|este|esta|mi|mis)(?!\p{L}))/giu;
+
 export function parseQuery(q: string): Query {
-  const whole = normalize(q);
+  const whole = normalize(q.replace(RESUME, 'cv'));
   let rest = ` ${whole} `;
   const found: string[] = [];
   for (const phrase of PHRASES) {
@@ -183,13 +289,24 @@ export function parseQuery(q: string): Query {
   }
   const all = [...new Set([...found, ...rest.split(' ').filter(Boolean).flatMap(splitCjk)])];
   const meaningful = all.filter((w) => !SMALL.has(w));
-  const precise = meaningful.filter((w) => !GENERIC.has(w));
+  let precise = meaningful.filter((w) => !GENERIC.has(w));
+  for (const [a, b, both] of TOGETHER) {
+    const means = (need: string) => (w: string) => w === need || (SYNONYMS.get(w)?.has(need) ?? false);
+    const pair = [precise.find(means(a)), precise.find(means(b))];
+    if (pair[0] && pair[1] && pair[0] !== pair[1])
+      precise = [both, ...precise.filter((w) => !pair.includes(w))];
+  }
   const kept = precise.length > 0 ? precise : meaningful.length > 0 ? meaningful : all;
+  const subject = kept.some((w) => !MINOR.has(w));
+  const forms = kept.flatMap((w) => [...w.split(' '), ...(SYNONYMS.get(w) ?? [])]);
   return {
     whole,
+    forms: new Set(forms),
     terms: kept.map((word) => ({
       word,
       synonyms: [...(SYNONYMS.get(word) ?? [])],
+      ...(PRODUCTS.has(word) ? { product: true } : {}),
+      ...(subject && MINOR.has(word) ? { minor: true } : {}),
       ...(/^[a-z]{8,}$/.test(word) ? { stem: word.slice(0, -2) } : {}),
     })),
   };
@@ -209,9 +326,17 @@ export interface SearchDoc {
 }
 
 export interface Match {
-  /** Words of the request found. */
+  /** Words of the request found, without the minor ones. */
   matched: number;
   score: number;
+  /** What each word of the request brings to the score, 0 when it is not found. */
+  worth: number[];
+  /** The package of that very name. */
+  exact: boolean;
+  /** Made for a product that the request does not name. */
+  elsewhere: boolean;
+  /** Its name says more than what is asked: "sql-code-review" for "code review". */
+  narrower: boolean;
 }
 
 /** A normalized text put between spaces, with its words: most forms are looked for without reading it. */
@@ -227,10 +352,10 @@ function found({ text, words }: ReadyText, form: string, begins: boolean): numbe
   // Plurals of short words; the beginning of longer ones.
   if (space < 0) {
     if (words.has(form)) return 1;
-    if (form.length >= 3 && (words.has(`${form}s`) || words.has(`${form}es`))) return 0.9;
+    if (form.length >= 3 && (words.has(`${form}s`) || words.has(`${form}es`))) return 0.97;
   } else if (words.has(form.slice(0, space))) {
     if (text.includes(` ${form} `)) return 1;
-    if (text.includes(` ${form}s `) || text.includes(` ${form}es `)) return 0.9;
+    if (text.includes(` ${form}s `) || text.includes(` ${form}es `)) return 0.97;
   }
   return begins && form.length >= 5 && text.includes(` ${form}`) ? 0.7 : 0;
 }
@@ -240,12 +365,34 @@ const PLACES = { name: 90, titles: 90, tags: 30, parts: 35, text: 20, examples: 
 type Place = keyof typeof PLACES;
 /** Added for each word of the request found: matching more of the need wins over matching one word well. */
 const PER_WORD = 60;
+const PASSING = 0.75;
 
 /** A package ready to be searched: its texts normalized, once for all the requests. */
 export interface ReadyDoc {
   places: Record<Place, ReadyText>;
   name: string;
   nameLength: number;
+  /** Names of products in its titles ("Azure", "BigQuery"). */
+  products: string[];
+}
+
+// Said the same in every language without being the name of a product.
+const NOT_PRODUCTS = new Set(
+  words('mcp api ai ci kyc tdd app apps for com pull sdk native mac windows java python react'),
+);
+// Products that the groups above name too.
+const ALSO_PRODUCTS = new Set([...PRODUCTS, 'postgresql', 'github']);
+/** The names of products are the Latin words that a title keeps in all the languages. */
+function productsOf(titles: string[]): string[] {
+  if (titles.length < 3) return [];
+  const [first, ...others] = titles.map((t) => new Set(words(t)));
+  return [...first!].filter(
+    (w) =>
+      /^[a-z][a-z0-9]+$/.test(w) &&
+      !NOT_PRODUCTS.has(w) &&
+      (!SYNONYMS.has(w) || ALSO_PRODUCTS.has(w)) &&
+      others.every((o) => o.has(w)),
+  );
 }
 
 export function readyDoc(doc: SearchDoc): ReadyDoc {
@@ -264,36 +411,125 @@ export function readyDoc(doc: SearchDoc): ReadyDoc {
     },
     name: normalize(doc.name),
     nameLength: Math.max(1, words(doc.name).length),
+    products: productsOf(doc.titles ?? []),
   };
 }
+
+/** How many letters to change, add, drop or swap to go from one word to the other; `max + 1` beyond `max`. */
+function distance(a: string, b: string, max: number): number {
+  if (Math.abs(a.length - b.length) > max) return max + 1;
+  let before: number[] = [];
+  let row = Array.from({ length: b.length + 1 }, (_, j) => j);
+  for (let i = 1; i <= a.length; i++) {
+    const next = [i];
+    for (let j = 1; j <= b.length; j++) {
+      const same = a[i - 1] === b[j - 1] ? 0 : 1;
+      next[j] = Math.min(row[j]! + 1, next[j - 1]! + 1, row[j - 1]! + same);
+      if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1])
+        next[j] = Math.min(next[j]!, before[j - 2]! + 1);
+    }
+    if (Math.min(...next) > max) return max + 1;
+    before = row;
+    row = next;
+  }
+  return row[b.length]!;
+}
+
+const sorted = (word: string): string => [...word].sort().join('');
+const LATIN = /^[a-z]+$/;
+const LATIN_WORDS = [...new Set([...SYNONYMS.keys(), ...GENERIC])].filter((w) => LATIN.test(w));
+
+/**
+ * The request with its typing mistakes corrected ("powerpint", "kubernets"), or undefined when there is
+ * none. A word is corrected only when no package has it: the closest known word, one letter away, or
+ * two in a long word, and starting with the same letter.
+ */
+export function correct(q: string, all: ReadyDoc[]): string | undefined {
+  let changed = false;
+  const fixed = words(q).map((word) => {
+    if (word.length < 4 || !LATIN.test(word)) return word;
+    if (SMALL.has(word) || GENERIC.has(word) || SYNONYMS.has(word)) return word;
+    if (all.some(({ places }) => Object.values(places).some(({ text }) => text.includes(` ${word}`))))
+      return word;
+    const max = word.length < 8 ? 1 : 2;
+    let best: { word: string; far: number } | undefined;
+    for (const known of [LATIN_WORDS, ...all.map((d) => d.name.split(' '))].flat()) {
+      // A short word loses more of itself with one letter: only a longer one is close to it ("exel").
+      if (known[0] !== word[0] || known.length < 5 || !LATIN.test(known)) continue;
+      const far = distance(word, known, best ? best.far - 1 : max);
+      if (far > max || (best && far >= best.far)) continue;
+      // In a short word, another letter makes another word: "wrike" is not "write".
+      if (word.length < 6 && word.length === known.length && sorted(word) !== sorted(known)) continue;
+      best = { word: known, far };
+    }
+    if (!best) return word;
+    changed = true;
+    return best.word;
+  });
+  return changed ? fixed.join(' ') : undefined;
+}
+
+/** A match for a product that the request does not name is worth a little less than one for everybody. */
+const ELSEWHERE = 0.85;
+const NARROWER = 0.95;
+const total = (m: Omit<Match, 'score' | 'matched'>, weights?: number[]): number =>
+  m.worth.reduce((sum, w, i) => sum + w * (weights?.[i] ?? 1), 0) *
+    (m.elsewhere ? ELSEWHERE : 1) *
+    (m.narrower ? NARROWER : 1) +
+  (m.exact ? 1000 : 0);
 
 /**
  * Where the words of the request appear in a package. The word itself counts more than a synonym,
  * the best place counts in full and the others a little.
  */
-export function matchDoc({ places, name, nameLength }: ReadyDoc, query: Query): Match {
-  let matched = 0;
-  let score = name === query.whole ? 1000 : 0;
-  for (const { word, synonyms, stem } of query.terms) {
-    const worth = (Object.keys(PLACES) as Place[]).map((place) => {
+export function matchDoc({ places, name, nameLength, products }: ReadyDoc, query: Query): Match {
+  const worth = query.terms.map(({ word, synonyms, stem, product, minor }) => {
+    const each = (Object.keys(PLACES) as Place[]).map((place) => {
       const { text } = places[place];
       let w = found(places[place], word, true);
       // A part of a name as typed: "script" in typescript-mcp-expert.
       if (w === 0 && place === 'name' && word.length >= 3)
         w = text.includes(` ${word}`) ? 0.6 : word.length >= 5 && text.includes(word) ? 0.3 : 0;
       if (w < 0.6 && stem && text.includes(` ${stem}`)) w = 0.6;
-      if (w < 0.6) for (const s of synonyms) w = Math.max(w, found(places[place], s, false) * 0.6);
+      const other = product ? 0.2 : 0.6;
+      if (w < other) for (const s of synonyms) w = Math.max(w, found(places[place], s, false) * other);
       // A name about this only: "code-review" before "sql-code-review".
-      if (place === 'name') w *= 0.9 + 0.1 / nameLength;
+      if (place === 'name') w *= 0.8 + 0.2 / nameLength;
       return w * PLACES[place];
     });
-    const best = Math.max(...worth);
-    if (best === 0) continue;
-    matched += 1;
-    score += PER_WORD + best + 0.2 * (worth.reduce((a, b) => a + b, 0) - best);
-  }
-  return { matched, score };
+    const best = Math.max(...each);
+    if (best === 0) return 0;
+    // A word only met in passing says less than one of the name or the title.
+    const passing = PASSING + (1 - PASSING) * Math.min(1, best / PLACES.name);
+    const value = PER_WORD * passing + best + 0.2 * (each.reduce((a, b) => a + b, 0) - best);
+    return minor ? value / 2 : value;
+  });
+  const asked = name.split(' ').filter((w) => query.forms.has(w)).length;
+  const match = {
+    worth,
+    narrower: asked > 0 && asked < nameLength,
+    exact: name === query.whole,
+    elsewhere: products.length > 0 && !products.some((p) => ` ${query.whole} `.includes(` ${p} `)),
+  };
+  const matched = worth.filter((w, i) => w > 0 && !query.terms[i]!.minor).length;
+  return { ...match, matched, score: total(match) };
 }
+
+/**
+ * The scores once all the packages are read: a word of the request that few of them have says more
+ * about the need than one found everywhere ("scraping" more than "web").
+ */
+export function weigh(matches: Match[], query: Query, packages: number): void {
+  if (query.terms.length < 2) return;
+  const weights = query.terms.map((_, i) => {
+    const having = matches.filter((m) => m.worth[i]! > 0).length;
+    return 0.6 + (0.8 * Math.log(packages / Math.max(1, having))) / Math.log(Math.max(2, packages));
+  });
+  for (const m of matches) m.score = total(m, weights);
+}
+
+/** How many words of the request a package should have. */
+const needed = (query: Query): number => query.terms.filter((t) => !t.minor).length;
 
 /**
  * Which matches are kept, given all of them. Those that do most of what is asked stay, with those
@@ -302,12 +538,12 @@ export function matchDoc({ places, name, nameLength }: ReadyDoc, query: Query): 
  */
 export function keeper(matches: Match[], query: Query): (m: Match) => boolean {
   const most = Math.max(0, ...matches.map((m) => m.matched));
-  const half = Math.max(1, Math.ceil(query.terms.length / 2));
+  const half = Math.max(1, Math.ceil(needed(query) / 2));
   const top = Math.max(0, ...matches.map((m) => m.score));
   return (m) => m.matched >= half && (m.matched === most || m.score >= 0.85 * top);
 }
 
 /** The catalog answers only a part of the request: some of its words are found nowhere together. */
 export function isPartial(matches: Match[], query: Query): boolean {
-  return query.terms.length > 0 && Math.max(0, ...matches.map((m) => m.matched)) < query.terms.length;
+  return query.terms.length > 0 && Math.max(0, ...matches.map((m) => m.matched)) < needed(query);
 }

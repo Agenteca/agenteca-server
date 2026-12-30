@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  correct,
   isPartial,
   keeper,
   matchDoc,
@@ -7,6 +8,7 @@ import {
   parseQuery,
   readyDoc,
   type SearchDoc,
+  weigh,
 } from '../src/search.js';
 
 const docs: SearchDoc[] = [
@@ -38,6 +40,7 @@ const run = (q: string) => {
     .map((d) => ({ name: d.name, m: matchDoc(readyDoc(d), query) }))
     .filter((x) => x.m.matched > 0);
   const matches = all.map((x) => x.m);
+  weigh(matches, query, docs.length);
   const keep = keeper(matches, query);
   return {
     names: all
@@ -48,6 +51,7 @@ const run = (q: string) => {
   };
 };
 const search = (q: string) => run(q).names;
+const ready = docs.map(readyDoc);
 const terms = (q: string) => parseQuery(q).terms.map((t) => t.word);
 
 describe('reading a request', () => {
@@ -76,6 +80,32 @@ describe('reading a request', () => {
     expect(query.terms).toHaveLength(2);
     expect(query.terms.flatMap((t) => t.synonyms)).toEqual(expect.arrayContaining(['review', 'code']));
     expect(terms('帮我制作演示文稿')).toEqual(['演示文稿']);
+    // A Latin word among the Chinese ones is a word too.
+    expect(terms('做一个PPT')).toEqual(['ppt']);
+    // Nothing known: two characters by two.
+    expect(terms('市场调研')).toEqual(['市场', '调研']);
+  });
+
+  it('tells a CV from a summary', () => {
+    expect(terms('my resume')).toEqual(['cv']);
+    expect(terms('resume')).toEqual(['cv']);
+    expect(terms('résumé')).toEqual(['resume']);
+    expect(terms('resume este documento')).toEqual(['resume', 'documento']);
+  });
+
+  it('reads two needs that make a third as that one', () => {
+    for (const q of ['rapport de réunion', 'meeting notes', 'बैठक का सारांश'])
+      expect(terms(q)).toEqual([q === 'meeting notes' ? 'meeting notes' : 'compte rendu']);
+  });
+
+  it('counts a verb that goes with any subject for less than the subject', () => {
+    const query = parseQuery('write a contract');
+    expect(query.terms.map((t) => [t.word, t.minor === true])).toEqual([
+      ['write', true],
+      ['contract', false],
+    ]);
+    // Alone, the verb is the subject.
+    expect(parseQuery('écrire').terms[0]!.minor).toBeUndefined();
   });
 });
 
@@ -113,10 +143,65 @@ describe('search by need', () => {
     expect(search('code-review')[0]).toBe('code-review');
   });
 
+  it('puts what is made for one product after what is made for everybody, unless it is named', () => {
+    const titles = (product: string, others: string[]) => others.map((t) => t.replace('X', product));
+    const bill = readyDoc({
+      name: 'azure-cost',
+      titles: titles('Azure', ['Lower your X invoice', 'Réduire sa facture X', '降低X发票']),
+      tags: [],
+      text: '',
+    });
+    const invoices = readyDoc({
+      name: 'billing-kit',
+      titles: ['Make a quote or an invoice', 'Produire un devis ou une facture', '生成报价单和发票'],
+      tags: [],
+      text: '',
+    });
+    expect(bill.products).toEqual(['azure']);
+    expect(invoices.products).toEqual([]);
+    const score = (doc: typeof bill, q: string) => matchDoc(doc, parseQuery(q)).score;
+    expect(score(invoices, 'faire une facture')).toBeGreaterThan(score(bill, 'faire une facture'));
+    expect(score(bill, 'facture azure')).toBeGreaterThan(score(invoices, 'facture azure'));
+  });
+
+  it('gives more weight to the words that few packages have', () => {
+    const query = parseQuery('code spreadsheets');
+    const matches = ready.map((d) => matchDoc(d, query));
+    const [code, sheets] = [matches[0]!, matches[2]!];
+    const before = sheets.score / code.score;
+    weigh(matches, query, ready.length);
+    expect(sheets.score / code.score).toBeGreaterThan(before);
+  });
+
   it('says when nothing does the whole of what is asked', () => {
     expect(run('traduire un document')).toMatchObject({ partial: true });
     expect(run('traduire un document').names[0]).toBe('docx');
     expect(run('recette de cuisine')).toEqual({ names: [], partial: true });
     expect(run('relire un contrat').partial).toBe(false);
+  });
+});
+
+describe('typing mistakes', () => {
+  it('corrects a word that no package has into the closest known one', () => {
+    expect(correct('powerpint', ready)).toBe('powerpoint');
+    expect(correct('relire un contart', ready)).toBe('relire un contrat');
+    expect(correct('vidoe', ready)).toBe('video');
+    expect(correct('exel', ready)).toBe('excel');
+  });
+
+  it('leaves alone the words it knows, those of the catalog and those close to nothing', () => {
+    for (const q of [
+      'powerpoint',
+      'relire un contrat',
+      'prisma',
+      'triages',
+      'angular',
+      'wordpress',
+      'c#',
+      '发票',
+    ])
+      expect(correct(q, ready)).toBeUndefined();
+    // Another word, not a mistake: "write".
+    expect(correct('wrike', ready)).toBeUndefined();
   });
 });

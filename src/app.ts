@@ -7,7 +7,17 @@ import { qualityOf } from './quality.js';
 import { bodyLimit } from 'hono/body-limit';
 import { HTTPException } from 'hono/http-exception';
 import { Memory } from './memory.js';
-import { isPartial, keeper, type Match, matchDoc, parseQuery, type ReadyDoc, readyDoc } from './search.js';
+import {
+  correct,
+  isPartial,
+  keeper,
+  type Match,
+  matchDoc,
+  parseQuery,
+  type ReadyDoc,
+  readyDoc,
+  weigh,
+} from './search.js';
 import { unpackText } from './texts.js';
 import { network, Throttle } from './throttle.js';
 import { stillTranslates, textHash, type TranslatedFrom } from './translation.js';
@@ -1791,6 +1801,10 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
               description:
                 'True when no package matches the whole request `q`: the items, if any, are only the closest.',
             }),
+            corrected: z.string().optional().openapi({
+              description:
+                'The request that was searched instead of `q`, when no package has one of its words and a known word is close to it ("powerpint": "powerpoint").',
+            }),
           }),
           'Packages',
         ),
@@ -1813,10 +1827,17 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
         (r) => allowed(c, 'package.read', r) && (!catalog || r.slug === catalog),
       );
       const slugById = new Map(catalogs.map((r) => [r.id, r.slug]));
-      const query = parseQuery(q ?? '');
+      const asked = parseQuery(q ?? '');
+      const docs = asked.terms.length > 0 ? searchDocs() : undefined;
+      const corrected =
+        docs &&
+        correct(
+          q!,
+          [...docs.values()].map((d) => d.ready),
+        );
+      const query = corrected ? parseQuery(corrected) : asked;
       const { terms } = query;
       const matches = new Map<number, Match>();
-      const docs = terms.length > 0 ? searchDocs() : undefined;
       const wanted = publishedPackages().filter(({ row: r, tools, tags, owner }) => {
         if (!slugById.has(r.catalog_id)) return false;
         if (tool && !tools.has(tool)) return false;
@@ -1833,6 +1854,7 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
       let rows = wanted.map((p) => p.row);
       const found = [...matches.values()];
       if (terms.length > 0) {
+        weigh(found, query, docs!.size);
         const keep = keeper(found, query);
         rows = rows.filter((r) => keep(matches.get(r.id)!));
       }
@@ -1878,6 +1900,7 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
           page,
           pageSize,
           ...(terms.length > 0 ? { partial: isPartial(found, query) } : {}),
+          ...(corrected ? { corrected } : {}),
         },
         200,
       );
