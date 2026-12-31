@@ -323,7 +323,7 @@ const PackageSchema = z
     installCommand: z.string(),
     examples: z.array(z.string()).optional().openapi({
       description:
-        'Examples of requests the package answers, in the language asked for with `lang` (English otherwise). Only in the details of a package.',
+        'Examples of requests the package answers, in the language asked for with `lang` (English otherwise). Only in the details of a package; with `collection` and `choices=all`, the first one.',
     }),
     webUrl: z.string().optional().openapi({ description: 'Page of the package on the web site.' }),
     createdAt: z.string(),
@@ -1903,6 +1903,8 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
       const items = rows.slice((page - 1) * pageSize, page * pageSize).map((r) => ({
         ...packageDto(r, slugById.get(r.catalog_id)!, { ratings, installs, translations }, lang),
         ...(order ? { choice: choiceDto(order.get(r.id)!, lang) } : {}),
+        // The page of a profession says under each box what the person will be able to ask.
+        ...(order && choices === 'all' ? { examples: examplesOf(r.id, lang).slice(0, 1) } : {}),
       }));
       return c.json(
         {

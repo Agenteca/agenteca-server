@@ -327,7 +327,7 @@
             "items": {
               "type": "string"
             },
-            "description": "Examples of requests the package answers, in the language asked for with `lang` (English otherwise). Only in the details of a package."
+            "description": "Examples of requests the package answers, in the language asked for with `lang` (English otherwise). Only in the details of a package; with `collection` and `choices=all`, the first one."
           },
           "webUrl": {
             "type": "string",

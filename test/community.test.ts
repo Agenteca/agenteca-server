@@ -267,6 +267,15 @@ describe('collections', () => {
     ]);
     expect((await h.call('GET', '/api/v1/packages')).body.items[0].choice).toBeUndefined();
 
+    // Under each choice, one thing to ask for, in the language of the reader or else in English.
+    const asked = { en: ['Write to my landlord.', 'Answer this letter.'], fr: ['Écris à mon propriétaire.'] };
+    await h.call('PUT', `/api/v1/packages/${demo.id}/examples`, { token, body: asked });
+    const examples = async (query: string) =>
+      (await list(query)).body.items.map((p: { examples?: string[] }) => p.examples);
+    expect(await examples('&choices=all&lang=fr')).toEqual([['Écris à mon propriétaire.'], []]);
+    expect(await examples('&choices=all&lang=es')).toEqual([['Write to my landlord.'], []]);
+    expect(await examples('')).toEqual([undefined]);
+
     // Saved again with ids alone, it keeps what it said, and what it offers.
     const plain = { title: 'Writing', packages: [demo.id] };
     expect((await h.call('PUT', '/api/v1/collections/writing', { token, body: plain })).body).toMatchObject({

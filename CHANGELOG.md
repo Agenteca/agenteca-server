@@ -16,6 +16,7 @@ This project follows [Semantic Versioning](https://semver.org/) and the
 
 ### Added
 
+- `GET /api/v1/packages?collection=…&choices=all` gives the first example of request of each package, in the language asked for: the page of a profession shows it under each box.
 - `GET /api/v1/catalogs/{slug}/packages/{name}`: the details of a package from its name, for the addresses of the site (`/packages/pdf`). Their visits stay counted with those of the numbered address.
 - What an installation leaves out: `contents.hooks[].notInstalled` for the hooks that start a script of the package, which the totals no longer count, and `contents.workflows`. The packages already in the catalog get it at the first round after the server starts.
 - Installations that fail and packages that are removed, in totals per day (`POST /api/v1/outcomes`): the package, the tool and a reason of a short list, never the message of the error. Another address than the one of the installs, so that a server that does not know it counts nothing. Requests for extensions (`POST /api/v1/requests`, where the visits are counted): the words of a search that found nothing, when the person chooses to send them, kept one year without knowing who wrote them. The totals of the visits gain the searches that find nothing, without their words, and the language of the browser, once a day and visitor. `GET /api/v1/visits` gives them all to the administrators. Migration 20.
