@@ -5,6 +5,10 @@ This project follows [Semantic Versioning](https://semver.org/) and the
 
 ## [Unreleased]
 
+### Added
+
+- `GET /api/v1/packages` gives the first example of request of each package (`examples`), so that `ahub` can end an installation with something to ask, without another request.
+
 ### Security
 
 - With core 0.13.1, a hook written with `command` and `args` is judged whole: those that start a script of the package are no longer shown as installed (`mercadopago` and `stripe` in the catalog). The skill for OpenCode runs `ahub` 0.15.1.

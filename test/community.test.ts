@@ -274,7 +274,7 @@ describe('collections', () => {
       (await list(query)).body.items.map((p: { examples?: string[] }) => p.examples);
     expect(await examples('&choices=all&lang=fr')).toEqual([['Écris à mon propriétaire.'], []]);
     expect(await examples('&choices=all&lang=es')).toEqual([['Write to my landlord.'], []]);
-    expect(await examples('')).toEqual([undefined]);
+    expect(await examples('')).toEqual([['Write to my landlord.']]);
 
     // Saved again with ids alone, it keeps what it said, and what it offers.
     const plain = { title: 'Writing', packages: [demo.id] };
