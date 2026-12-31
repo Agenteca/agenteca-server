@@ -95,6 +95,7 @@ API messages are in English: they are read by programs and administrators. Inter
 | ---------------------------------------------------------------- | ----------------------------------------------------------- | -------------------------- |
 | `GET /api/v1/packages?q=&tool=&catalog=`                         | Search                                                      | Public for public catalogs |
 | `GET /api/v1/packages/{id}`                                      | Details                                                     | same                       |
+| `GET /api/v1/catalogs/{slug}/packages/{name}`                    | Details, from the name of the package in a catalog          | same                       |
 | `GET /api/v1/packages/{id}/versions`                             | Indexed versions                                            | same                       |
 | `GET /api/v1/packages/{id}/versions/{version}`                   | Primitives, files, scan findings                            | same                       |
 | `GET /api/v1/packages/{id}/versions/{version}/file?path=`        | Text of a file                                              | same                       |

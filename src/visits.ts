@@ -54,17 +54,21 @@ const PAGES = new Set([
 
 /**
  * The page that is counted for an address of the site; nothing for the pages of an account, those of a
- * space beyond the first one, and the addresses that do not exist. `listed` tells the public packages.
+ * space beyond the first one, and the addresses that do not exist. `listed` gives the number of a public
+ * package, from its number or its name: its visits are counted under the number whichever the address has.
  */
 export function countedPage(
   db: Db,
   address: string,
-  listed: (packageId: number) => boolean,
+  listed: (asked: number | string) => number | undefined,
 ): string | undefined {
   const page = address.length > 1 ? address.replace(/\/+$/, '') : address;
   if (PAGES.has(page)) return page;
-  const id = /^\/packages\/(\d{1,9})$/.exec(page)?.[1];
-  if (id) return listed(Number(id)) ? page : undefined;
+  const asked = /^\/packages\/([a-z0-9][a-z0-9._-]{0,99})$/.exec(page)?.[1];
+  if (asked) {
+    const id = listed(/^\d+$/.test(asked) ? Number(asked) : asked);
+    return id === undefined ? undefined : `/packages/${id}`;
+  }
   const slug = /^\/collections\/([a-z0-9-]{1,64})$/.exec(page)?.[1];
   if (slug) return db.prepare('SELECT 1 FROM collections WHERE slug = ?').get(slug) ? page : undefined;
   return /^\/authors\/[^/]{1,200}$/.test(page) ? '/authors' : undefined;

@@ -7,9 +7,9 @@ afterAll(cleanupTmp);
 const ID = 'github.com/acme/demo-pack';
 const HEADERS = { accept: 'application/json, text/event-stream', 'content-type': 'application/json' };
 
-async function setup({ tagged } = { tagged: true }) {
+async function setup({ tagged = true, webUrl }: { tagged?: boolean; webUrl?: string } = {}) {
   const repo = await gitRepo(demoPackage('1.0.0'), tagged ? 'v1.0.0' : undefined);
-  const h = await harness({ [ID]: repo });
+  const h = await harness({ [ID]: repo }, undefined, webUrl ? { webUrl } : {});
   const created = await h.call('POST', '/api/v1/packages', {
     token: h.tokens.editor,
     body: { source: 'acme/demo-pack', tags: ['code-review'] },
@@ -71,6 +71,22 @@ describe('remote MCP server (/mcp)', () => {
       await rpc('tools/call', { name: 'catalog_search', arguments: { query: 'nothing-like-this' } })
     ).result;
     expect(none.content[0].text).toBe('No package found.');
+  });
+
+  it('gives the page of a package by its name', async () => {
+    const { h, rpc } = await setup({ webUrl: 'https://hub.example' });
+    const page = 'https://hub.example/packages/demo-pack';
+    for (const [name, args] of [
+      ['catalog_search', { query: 'demo' }],
+      ['package_info', { name: 'demo-pack' }],
+    ] as const) {
+      const { content, structuredContent } = (await rpc('tools/call', { name, arguments: args })).result;
+      expect(content[0].text, name).toContain(`Page: ${page}`);
+      expect((structuredContent.results?.[0] ?? structuredContent).webUrl, name).toBe(page);
+    }
+    // Programs keep the number: the apps already installed read it to share a selection.
+    const { id, webUrl } = (await h.call('GET', '/api/v1/packages')).body.items[0];
+    expect(webUrl).toBe(`https://hub.example/packages/${id}`);
   });
 
   it('gives the version of a package, never the name of a branch in its place', async () => {

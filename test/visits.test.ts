@@ -47,7 +47,8 @@ describe('visits of the site', () => {
     expect(added.status).toBe(201);
     const page = `/packages/${added.body.package.id}`;
     expect((await seen({ page: '/', from: 'www.Google.com' })).status).toBe(204);
-    await seen({ page });
+    // The name or the number: one page, counted under its number.
+    await seen({ page: '/packages/demo-pack' });
     await seen({ page, click: 'install' });
     await seen({ page: '/', from: 'news.example.org' }, '198.51.100.7');
     expect(rows()).toEqual([
@@ -93,6 +94,7 @@ describe('visits of the site', () => {
     await seen({ page: '/' }, '203.0.113.1', { origin: 'https://elsewhere.example' });
     for (const page of [
       '/packages/999',
+      '/packages/no-such-package',
       '/spaces/acme',
       '/account',
       '/moderation',
@@ -167,9 +169,10 @@ describe('visits of the site', () => {
 
   it('name a page by its path and a site by its name alone', async () => {
     const { h } = await site();
-    expect(countedPage(h.db, '/guide/', () => true)).toBe('/guide');
-    expect(countedPage(h.db, '/authors/acme', () => true)).toBe('/authors');
-    expect(countedPage(h.db, '/packages/12', () => false)).toBeUndefined();
+    expect(countedPage(h.db, '/guide/', () => 1)).toBe('/guide');
+    expect(countedPage(h.db, '/authors/acme', () => 1)).toBe('/authors');
+    expect(countedPage(h.db, '/packages/12', () => undefined)).toBeUndefined();
+    expect(countedPage(h.db, '/packages/Demo/x', () => 1)).toBeUndefined();
     expect(siteName('www.Example.org')).toBe('example.org');
     for (const wrong of [
       undefined,

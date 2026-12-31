@@ -82,6 +82,7 @@ interface ApiPackage {
   /** In the list of a pack. */
   choice?: ApiChoice;
   id: number;
+  catalog: string;
   name: string;
   title?: string | null;
   source: string;
@@ -147,6 +148,12 @@ const toolNames = (tools: string[]): string =>
  * The words of the author, marked as such: many are written for a model ("Use this skill whenever…")
  * and must read as a quotation, not as an instruction of this server.
  */
+/** The page to show to people: its name reads better than the number of `webUrl`, which programs keep. */
+const pageOf = (p: ApiPackage): string | undefined =>
+  p.catalog === 'default' && /^(?=.*[a-z])[a-z0-9][a-z0-9._-]{0,99}$/.test(p.name)
+    ? p.webUrl?.replace(/\/packages\/\d+$/, `/packages/${p.name}`)
+    : p.webUrl;
+
 const description = (p: ApiPackage): string =>
   p.description ? `Description by its author: ${p.description}` : 'No description.';
 
@@ -162,7 +169,7 @@ function card(p: ApiPackage, opts: RemoteMcpOptions): string {
     `**${p.name}**${p.title ? ` — ${p.title}` : ''} · ${meta.join(' · ')}`,
     description(p),
     `Install: ${installCommand(p.name, opts)}`,
-    p.webUrl ? `Page: ${p.webUrl}` : '',
+    p.webUrl ? `Page: ${pageOf(p)}` : '',
   ]
     .filter(Boolean)
     .join('\n');
@@ -242,7 +249,7 @@ export function createRemoteMcp(opts: RemoteMcpOptions): McpServer {
           stars: p.stars,
           installs: p.installs,
           installCommand: installCommand(p.name, opts),
-          ...(p.webUrl ? { webUrl: p.webUrl } : {}),
+          ...(p.webUrl ? { webUrl: pageOf(p) } : {}),
         })),
       });
     },
@@ -304,7 +311,7 @@ export function createRemoteMcp(opts: RemoteMcpOptions): McpServer {
           : '',
         '',
         INSTALL_HELP(cmd),
-        pkg.webUrl ? `\nPage: ${pkg.webUrl}` : '',
+        pkg.webUrl ? `\nPage: ${pageOf(pkg)}` : '',
       ];
       return text(lines.filter((l) => l !== '').join('\n'), {
         name: pkg.name,
@@ -320,7 +327,7 @@ export function createRemoteMcp(opts: RemoteMcpOptions): McpServer {
         findings: version?.findings ?? [],
         files: version?.files.map((f) => f.path) ?? [],
         installCommand: cmd,
-        ...(pkg.webUrl ? { webUrl: pkg.webUrl } : {}),
+        ...(pkg.webUrl ? { webUrl: pageOf(pkg) } : {}),
       });
     },
   );
@@ -455,7 +462,7 @@ export function createRemoteMcp(opts: RemoteMcpOptions): McpServer {
           brand: p.choice?.brand ?? null,
           selected: p.choice?.selected !== false,
           installCommand: installCommand(p.name, opts),
-          ...(p.webUrl ? { webUrl: p.webUrl } : {}),
+          ...(p.webUrl ? { webUrl: pageOf(p) } : {}),
         })),
       });
     },

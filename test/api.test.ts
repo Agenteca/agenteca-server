@@ -631,6 +631,33 @@ describe('accounts and roles', () => {
     expect((await h.call('GET', `/api/v1/packages/${id}`)).status).toBe(404);
   });
 
+  it('finds a package by its name, for those who can read it only', async () => {
+    const h = await harness({ [ID]: await gitRepo(demoPackage('1.0.0'), 'v1.0.0') });
+    const added = await h.call('POST', '/api/v1/packages', {
+      token: h.tokens.editor,
+      body: { source: SOURCE },
+    });
+    const { id } = added.body.package;
+    const at = '/api/v1/catalogs/default/packages';
+    const byId = await h.call('GET', `/api/v1/packages/${id}`);
+    const byName = await h.call('GET', `${at}/demo-pack`);
+    expect(byName.status).toBe(200);
+    expect(byName.body).toEqual(byId.body);
+    for (const none of ['demo', 'DEMO-PACK', '%25', "demo-pack'--", String(id)])
+      expect((await h.call('GET', `${at}/${encodeURIComponent(none)}`)).status).toBe(404);
+
+    // Taken down: the same answer as for a name that does not exist, without its number.
+    const taken = await h.call('POST', `/api/v1/packages/${id}/remove`, {
+      token: h.tokens.admin,
+      body: { reason: 'test' },
+    });
+    expect(taken.status).toBe(200);
+    const [hidden, missing] = [await h.call('GET', `${at}/demo-pack`), await h.call('GET', `${at}/nothing`)];
+    expect(hidden.status).toBe(404);
+    expect(hidden.body).toEqual(JSON.parse(JSON.stringify(missing.body).replace('nothing', 'demo-pack')));
+    expect((await h.call('GET', `${at}/demo-pack`, { token: h.tokens.editor })).body.id).toBe(id);
+  });
+
   it('entirely hides a private catalog from non-members', async () => {
     const repo = await gitRepo(demoPackage('1.0.0'), 'v1.0.0');
     const h = await harness({ [ID]: repo });
@@ -665,6 +692,8 @@ describe('accounts and roles', () => {
       expect((await h.call('GET', '/api/v1/catalogs/interne', opts)).status).toBe(404);
       expect((await h.call('GET', '/api/v1/packages', opts)).body.total).toBe(0);
       expect((await h.call('GET', `/api/v1/packages/${id}`, opts)).status).toBe(404);
+      const named = await h.call('GET', '/api/v1/catalogs/interne/packages/demo-pack', opts);
+      expect([named.status, named.body.error.message]).toEqual([404, 'catalog "interne" not found']);
       expect(
         (await h.call('GET', `/api/v1/packages/${id}/versions/1.0.0/file?path=apm.yml`, opts)).status,
       ).toBe(404);

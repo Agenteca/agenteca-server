@@ -5228,6 +5228,77 @@
         }
       }
     },
+    "/api/v1/catalogs/{slug}/packages/{name}": {
+      "get": {
+        "tags": [
+          "Packages"
+        ],
+        "summary": "Details of a package, from its name in a catalog",
+        "description": "The name is the one of `ahub add <name>@<catalog>`: a catalog has it once.",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+              "example": "default"
+            },
+            "required": true,
+            "name": "slug",
+            "in": "path"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200,
+              "example": "code-review"
+            },
+            "required": true,
+            "name": "name",
+            "in": "path"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "enum": [
+                "en",
+                "fr",
+                "es",
+                "zh",
+                "hi"
+              ],
+              "description": "Language of the descriptions, when the catalog has a translation."
+            },
+            "required": false,
+            "description": "Language of the descriptions, when the catalog has a translation.",
+            "name": "lang",
+            "in": "query"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Package",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Package"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/packages/{id}/examples": {
       "get": {
         "tags": [

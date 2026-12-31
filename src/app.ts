@@ -2080,6 +2080,10 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
     },
   );
 
+  const details = (c: Context<Env>, id: number, lang?: Lang): PackageDto => {
+    const { pkg, catalog } = readablePackage(c, id);
+    return { ...packageDto(pkg, catalog.slug, undefined, lang), examples: examplesOf(pkg.id, lang) };
+  };
   app.openapi(
     createRoute({
       method: 'get',
@@ -2089,13 +2093,42 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
       request: { params: IdParam, query: z.object({ lang: LangQuery }) },
       responses: { 200: json(PackageSchema, 'Package'), 404: errors[404] },
     }),
+    (c) => c.json(details(c, c.req.valid('param').id, c.req.valid('query').lang), 200),
+  );
+
+  app.openapi(
+    createRoute({
+      method: 'get',
+      path: '/api/v1/catalogs/{slug}/packages/{name}',
+      tags: ['Packages'],
+      summary: 'Details of a package, from its name in a catalog',
+      description: 'The name is the one of `ahub add <name>@<catalog>`: a catalog has it once.',
+      request: {
+        params: SlugParam.extend({
+          name: z
+            .string()
+            .min(1)
+            .max(200)
+            .openapi({ param: { name: 'name', in: 'path' }, example: 'code-review' }),
+        }),
+        query: z.object({ lang: LangQuery }),
+      },
+      responses: { 200: json(PackageSchema, 'Package'), 404: errors[404] },
+    }),
     (c) => {
-      const { pkg, catalog } = readablePackage(c, c.req.valid('param').id);
-      const lang = c.req.valid('query').lang;
-      return c.json(
-        { ...packageDto(pkg, catalog.slug, undefined, lang), examples: examplesOf(pkg.id, lang) },
-        200,
-      );
+      const { slug, name } = c.req.valid('param');
+      const catalog = readableCatalog(c, slug);
+      const found = db
+        .prepare('SELECT id FROM packages WHERE catalog_id = ? AND name = ?')
+        .get(catalog.id, name) as { id: number } | undefined;
+      const missing = new HttpError(404, 'NOT_FOUND', `package "${name}" not found`);
+      if (!found) throw missing;
+      try {
+        return c.json(details(c, found.id, c.req.valid('query').lang), 200);
+      } catch (e) {
+        // The same answer for a package that this person cannot read: its number would tell it exists.
+        throw e instanceof HttpError && e.status === 404 ? missing : e;
+      }
     },
   );
 
@@ -3956,13 +3989,15 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
       const origin = c.req.header('origin');
       const ours = !webUrl || origin === new URL(webUrl).origin;
       if (!visitGuard || !ours || isProgram(agent)) return c.body(null, 204);
-      const counted = countedPage(db, page, (id) => {
+      const counted = countedPage(db, page, (asked) => {
         const row = db
           .prepare(
-            "SELECT c.* FROM packages p JOIN catalogs c ON c.id = p.catalog_id WHERE p.id = ? AND p.status = 'published'",
+            `SELECT p.id FROM packages p JOIN catalogs c ON c.id = p.catalog_id
+             WHERE ${typeof asked === 'number' ? 'p.id = ?' : "c.slug = 'default' AND p.name = ?"}
+               AND p.status = 'published' AND c.visibility = 'public'`,
           )
-          .get(id) as CatalogRow | undefined;
-        return row?.visibility === 'public';
+          .get(asked) as { id: number } | undefined;
+        return row?.id;
       });
       const visitor = counted ? visitGuard.accept(callerOf(c), agent ?? '') : undefined;
       if (counted && visitor)
