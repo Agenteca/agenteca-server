@@ -5,6 +5,13 @@ This project follows [Semantic Versioning](https://semver.org/) and the
 
 ## [Unreleased]
 
+### Security
+
+- A search made up to be long no longer holds up the others: words are looked up in an index of the catalog instead of being compared with every text. The longest request takes a few milliseconds of processor instead of 150, and the answers are the same.
+- Several calls to the MCP server in one request, and the largest files, count as several requests of their address.
+- One subscriber has very many IPv6 addresses: they count as one in the installs, the failures, the visits and the requests for extensions, as they already did for the limit of requests.
+- Deployment: `AGENTECA_IPV6=true` lets the server see the address of the visitors who come by IPv6. Docker showed them all as one, which shared the limit of a single visitor.
+
 ### Added
 
 - What an installation leaves out: `contents.hooks[].notInstalled` for the hooks that start a script of the package, which the totals no longer count, and `contents.workflows`. The packages already in the catalog get it at the first round after the server starts.
@@ -17,6 +24,8 @@ This project follows [Semantic Versioning](https://semver.org/) and the
 
 ### Fixed
 
+- A visit or an install that is counted no longer empties what the server keeps in memory: the next search took ten times longer.
+- `openapi.json` is written once instead of at each request.
 - Search puts first what does the job asked: a word that few packages have weighs more than one found everywhere ("web scraping"), a verb that goes with any subject weighs less than the subject ("write tests"), and a package made for one product comes after those made for everybody unless the product is named ("invoice" no longer starts with the cost of Azure). About fifty more needs are known in the five languages (forms, sign-in, lawsuits, parcels, outages…), and a Latin word is read among Chinese ones ("做一个PPT").
 - Deployment: while the server or the site restarts for an update, Caddy keeps the requests waiting (30 seconds at most) instead of answering 502.
 - The code that signs in a computer is worth nothing once its account is deleted, even when a new account has taken its number.

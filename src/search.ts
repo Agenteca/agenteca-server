@@ -345,24 +345,11 @@ interface ReadyText {
   words: Set<string>;
 }
 
-/** How well a form is found in a text: as a word of its own (1), as the beginning of one (0.7). */
-function found({ text, words }: ReadyText, form: string, begins: boolean): number {
-  if (CJK.test(form)) return text.includes(form) ? 1 : 0;
-  const space = form.indexOf(' ');
-  // Plurals of short words; the beginning of longer ones.
-  if (space < 0) {
-    if (words.has(form)) return 1;
-    if (form.length >= 3 && (words.has(`${form}s`) || words.has(`${form}es`))) return 0.97;
-  } else if (words.has(form.slice(0, space))) {
-    if (text.includes(` ${form} `)) return 1;
-    if (text.includes(` ${form}s `) || text.includes(` ${form}es `)) return 0.97;
-  }
-  return begins && form.length >= 5 && text.includes(` ${form}`) ? 0.7 : 0;
-}
-
 // Worth of each place, for the word itself.
 const PLACES = { name: 90, titles: 90, tags: 30, parts: 35, text: 20, examples: 15 };
 type Place = keyof typeof PLACES;
+const PLACE_NAMES = Object.keys(PLACES) as Place[];
+const NAME = PLACE_NAMES.indexOf('name');
 /** Added for each word of the request found: matching more of the need wins over matching one word well. */
 const PER_WORD = 60;
 const PASSING = 0.75;
@@ -415,6 +402,117 @@ export function readyDoc(doc: SearchDoc): ReadyDoc {
   };
 }
 
+/**
+ * Where each word of the catalog is. A request is looked up here instead of being compared with every
+ * text: the longest one takes a few milliseconds, whatever is written in it.
+ *
+ * A place of a package is a number: `package * PLACE_NAMES.length + place`.
+ */
+export class SearchIndex {
+  readonly #texts: string[];
+  readonly #places = new Map<string, number[]>();
+  /** Every word, in order: those with the same beginning follow each other. */
+  readonly #words: string[];
+  /** Chinese is looked for inside the words: places of each character, and of each two in a row. */
+  readonly #characters = new Map<string, number[]>();
+  /** Words that a typing mistake can be corrected into, by first letter. */
+  readonly #corrections = new Map<string, string[]>();
+
+  constructor(readonly docs: ReadyDoc[]) {
+    const add = (all: Map<string, number[]>, key: string, at: number): void => {
+      const places = all.get(key);
+      if (!places) all.set(key, [at]);
+      else if (places.at(-1) !== at) places.push(at);
+    };
+    this.#texts = docs.flatMap((d) => PLACE_NAMES.map((place) => d.places[place].text));
+    docs.forEach((d, i) =>
+      PLACE_NAMES.forEach((place, j) => {
+        const at = i * PLACE_NAMES.length + j;
+        for (const word of d.places[place].words) {
+          add(this.#places, word, at);
+          if (!CJK.test(word)) continue;
+          for (let k = 0; k < word.length; k++) {
+            if (!CJK.test(word[k]!)) continue;
+            add(this.#characters, word[k]!, at);
+            if (k + 1 < word.length) add(this.#characters, word.slice(k, k + 2), at);
+          }
+        }
+      }),
+    );
+    this.#words = [...this.#places.keys()].sort();
+    for (const word of new Set([...LATIN_WORDS, ...docs.flatMap((d) => d.name.split(' '))])) {
+      // A short word loses more of itself with one letter: only a longer one is close to it ("exel").
+      if (word.length < 5 || !LATIN.test(word)) continue;
+      const same = this.#corrections.get(word[0]!);
+      if (same) same.push(word);
+      else this.#corrections.set(word[0]!, [word]);
+    }
+  }
+
+  /** The words of the catalog that begin so. */
+  *#beginning(form: string): Generator<string> {
+    let [low, high] = [0, this.#words.length];
+    while (low < high) {
+      const middle = (low + high) >> 1;
+      if (this.#words[middle]! < form) low = middle + 1;
+      else high = middle;
+    }
+    for (; this.#words[low]?.startsWith(form); low++) yield this.#words[low]!;
+  }
+
+  has(beginning: string): boolean {
+    return !this.#beginning(beginning).next().done;
+  }
+
+  corrections(letter: string): readonly string[] {
+    return this.#corrections.get(letter) ?? [];
+  }
+
+  /** Raises to `worth` the places where one of the words of the catalog begins so. */
+  begins(form: string, worth: number, into: Float64Array): void {
+    for (const word of this.#beginning(form)) this.#raise(this.#places.get(word), worth, into);
+  }
+
+  /**
+   * How well a form is found in each place: as a word of its own (1), in the plural (0.97), as the
+   * beginning of a word (0.7, when `begins` is asked). Places that already have more keep it.
+   */
+  find(form: string, begins: boolean, times: number, into: Float64Array): void {
+    if (CJK.test(form)) {
+      const known = /[\u3400-\u9fff][^ ]?/.exec(form)![0];
+      const near = this.#characters.get(known) ?? [];
+      this.#raise(form === known ? near : near.filter((at) => this.#texts[at]!.includes(form)), times, into);
+      return;
+    }
+    const space = form.indexOf(' ');
+    if (space < 0) {
+      this.#raise(this.#places.get(form), times, into);
+      // Plurals of short words; the beginning of longer ones.
+      if (form.length >= 3)
+        for (const plural of [`${form}s`, `${form}es`])
+          this.#raise(this.#places.get(plural), 0.97 * times, into);
+      if (begins && form.length >= 5) this.begins(form, 0.7 * times, into);
+      return;
+    }
+    for (const at of this.#places.get(form.slice(0, space)) ?? []) {
+      const text = this.#texts[at]!;
+      if (!text.includes(` ${form}`)) continue;
+      const worth = text.includes(` ${form} `)
+        ? 1
+        : text.includes(` ${form}s `) || text.includes(` ${form}es `)
+          ? 0.97
+          : begins && form.length >= 5
+            ? 0.7
+            : 0;
+      into[at] = Math.max(into[at]!, worth * times);
+    }
+  }
+
+  #raise(places: readonly number[] | undefined, worth: number, into: Float64Array): void {
+    for (const at of places ?? []) if (into[at]! < worth) into[at] = worth;
+  }
+}
+
 /** How many letters to change, add, drop or swap to go from one word to the other; `max + 1` beyond `max`. */
 function distance(a: string, b: string, max: number): number {
   if (Math.abs(a.length - b.length) > max) return max + 1;
@@ -444,18 +542,14 @@ const LATIN_WORDS = [...new Set([...SYNONYMS.keys(), ...GENERIC])].filter((w) =>
  * none. A word is corrected only when no package has it: the closest known word, one letter away, or
  * two in a long word, and starting with the same letter.
  */
-export function correct(q: string, all: ReadyDoc[]): string | undefined {
+export function correct(q: string, index: SearchIndex): string | undefined {
   let changed = false;
   const fixed = words(q).map((word) => {
     if (word.length < 4 || !LATIN.test(word)) return word;
-    if (SMALL.has(word) || GENERIC.has(word) || SYNONYMS.has(word)) return word;
-    if (all.some(({ places }) => Object.values(places).some(({ text }) => text.includes(` ${word}`))))
-      return word;
+    if (SMALL.has(word) || GENERIC.has(word) || SYNONYMS.has(word) || index.has(word)) return word;
     const max = word.length < 8 ? 1 : 2;
     let best: { word: string; far: number } | undefined;
-    for (const known of [LATIN_WORDS, ...all.map((d) => d.name.split(' '))].flat()) {
-      // A short word loses more of itself with one letter: only a longer one is close to it ("exel").
-      if (known[0] !== word[0] || known.length < 5 || !LATIN.test(known)) continue;
+    for (const known of index.corrections(word[0]!)) {
       const far = distance(word, known, best ? best.far - 1 : max);
       if (far > max || (best && far >= best.far)) continue;
       // In a short word, another letter makes another word: "wrike" is not "write".
@@ -479,40 +573,52 @@ const total = (m: Omit<Match, 'score' | 'matched'>, weights?: number[]): number 
   (m.exact ? 1000 : 0);
 
 /**
- * Where the words of the request appear in a package. The word itself counts more than a synonym,
- * the best place counts in full and the others a little.
+ * Where the words of the request appear in each package, in the order of the index. The word itself
+ * counts more than a synonym, the best place counts in full and the others a little.
  */
-export function matchDoc({ places, name, nameLength, products }: ReadyDoc, query: Query): Match {
-  const worth = query.terms.map(({ word, synonyms, stem, product, minor }) => {
-    const each = (Object.keys(PLACES) as Place[]).map((place) => {
-      const { text } = places[place];
-      let w = found(places[place], word, true);
-      // A part of a name as typed: "script" in typescript-mcp-expert.
-      if (w === 0 && place === 'name' && word.length >= 3)
-        w = text.includes(` ${word}`) ? 0.6 : word.length >= 5 && text.includes(word) ? 0.3 : 0;
-      if (w < 0.6 && stem && text.includes(` ${stem}`)) w = 0.6;
-      const other = product ? 0.2 : 0.6;
-      if (w < other) for (const s of synonyms) w = Math.max(w, found(places[place], s, false) * other);
-      // A name about this only: "code-review" before "sql-code-review".
-      if (place === 'name') w *= 0.8 + 0.2 / nameLength;
-      return w * PLACES[place];
+export function matchAll(index: SearchIndex, query: Query): Match[] {
+  const { docs } = index;
+  const size = PLACE_NAMES.length;
+  const worths = query.terms.map(({ word, synonyms, stem, product, minor }) => {
+    const found = new Float64Array(docs.length * size);
+    index.find(word, true, 1, found);
+    // A part of a name as typed: "script" in typescript-mcp-expert.
+    if (word.length >= 3)
+      docs.forEach(({ places }, i) => {
+        const at = i * size + NAME;
+        const { text } = places.name;
+        if (found[at] === 0)
+          found[at] = text.includes(` ${word}`) ? 0.6 : word.length >= 5 && text.includes(word) ? 0.3 : 0;
+      });
+    if (stem) index.begins(stem, 0.6, found);
+    for (const s of synonyms) index.find(s, false, product ? 0.2 : 0.6, found);
+    return docs.map(({ nameLength }, i) => {
+      let [best, sum] = [0, 0];
+      PLACE_NAMES.forEach((place, j) => {
+        // A name about this only: "code-review" before "sql-code-review".
+        const w = found[i * size + j]! * (place === 'name' ? 0.8 + 0.2 / nameLength : 1) * PLACES[place];
+        best = Math.max(best, w);
+        sum += w;
+      });
+      if (best === 0) return 0;
+      // A word only met in passing says less than one of the name or the title.
+      const passing = PASSING + (1 - PASSING) * Math.min(1, best / PLACES.name);
+      const value = PER_WORD * passing + best + 0.2 * (sum - best);
+      return minor ? value / 2 : value;
     });
-    const best = Math.max(...each);
-    if (best === 0) return 0;
-    // A word only met in passing says less than one of the name or the title.
-    const passing = PASSING + (1 - PASSING) * Math.min(1, best / PLACES.name);
-    const value = PER_WORD * passing + best + 0.2 * (each.reduce((a, b) => a + b, 0) - best);
-    return minor ? value / 2 : value;
   });
-  const asked = name.split(' ').filter((w) => query.forms.has(w)).length;
-  const match = {
-    worth,
-    narrower: asked > 0 && asked < nameLength,
-    exact: name === query.whole,
-    elsewhere: products.length > 0 && !products.some((p) => ` ${query.whole} `.includes(` ${p} `)),
-  };
-  const matched = worth.filter((w, i) => w > 0 && !query.terms[i]!.minor).length;
-  return { ...match, matched, score: total(match) };
+  return docs.map(({ name, nameLength, products }, i) => {
+    const worth = worths.map((w) => w[i]!);
+    const asked = name.split(' ').filter((w) => query.forms.has(w)).length;
+    const match = {
+      worth,
+      narrower: asked > 0 && asked < nameLength,
+      exact: name === query.whole,
+      elsewhere: products.length > 0 && !products.some((p) => ` ${query.whole} `.includes(` ${p} `)),
+    };
+    const matched = worth.filter((w, j) => w > 0 && !query.terms[j]!.minor).length;
+    return { ...match, matched, score: total(match) };
+  });
 }
 
 /**

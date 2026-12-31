@@ -25,6 +25,19 @@ describe('requests of one address', () => {
     for (let i = 0; i < 5000; i++) expect(none.wait('a', 0)).toBe(0);
   });
 
+  it('counts as several a request that asks for a lot', () => {
+    const throttle = new Throttle(1200);
+    expect(throttle.wait('a', 0)).toBe(0);
+    throttle.spend('a', 338, 0);
+    // 39 more than what was left, at 20 a second.
+    expect(throttle.wait('a', 0)).toBe(2);
+    expect(throttle.wait('a', 2000)).toBe(0);
+    const none = new Throttle(0);
+    none.wait('a', 0);
+    none.spend('a', 5000, 0);
+    expect(none.wait('a', 0)).toBe(0);
+  });
+
   it('forgets an address that slowed down, and stays small in a flood', () => {
     const throttle = new Throttle(1200, 100);
     throttle.wait('a', 0);
@@ -73,5 +86,28 @@ describe('requests of one address', () => {
     const mcp = async () => (await h.call('GET', '/mcp', from)).status;
     for (let i = 0; i < 30; i++) expect(await mcp()).not.toBe(429);
     expect(await mcp()).toBe(429);
+  });
+
+  it('counts each call of a request that holds several, for the assistants', async () => {
+    const h = await harness({}, undefined, {
+      visitorAddress: (c) => c.req.header('x-forwarded-for'),
+      limits: { requestsPerMinute: 12 },
+    });
+    const search = (id: number) => ({
+      jsonrpc: '2.0',
+      id,
+      method: 'tools/call',
+      params: { name: 'catalog_search', arguments: { query: 'pdf' } },
+    });
+    const send = async (body: unknown) =>
+      (
+        await h.call('POST', '/mcp', {
+          body,
+          headers: { 'x-forwarded-for': '203.0.113.7', accept: 'application/json, text/event-stream' },
+        })
+      ).status;
+    expect(await send(search(1))).toBe(200);
+    expect(await send(Array.from({ length: 40 }, (_, i) => search(i)))).toBe(200);
+    expect(await send(search(1))).toBe(429);
   });
 });

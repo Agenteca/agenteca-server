@@ -102,4 +102,11 @@ export const Random = z.string().regex(/^[\w-]{43,128}$/);
 export const security = [{ bearerAuth: [] }];
 
 /** What the authentication leaves for the routes. */
-export type Env = { Variables: { user: User | null; tokenHash: string | undefined } };
+export type Env = {
+  Variables: {
+    user: User | null;
+    tokenHash: string | undefined;
+    /** Counts a request that asks for a lot as several, for the address it comes from. */
+    spend: (more: number) => void;
+  };
+};

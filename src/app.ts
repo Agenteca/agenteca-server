@@ -12,10 +12,11 @@ import {
   isPartial,
   keeper,
   type Match,
-  matchDoc,
+  matchAll,
   parseQuery,
   type ReadyDoc,
   readyDoc,
+  SearchIndex,
   weigh,
 } from './search.js';
 import { unpackText } from './texts.js';
@@ -568,6 +569,8 @@ const repositoryOwner = (source: string): string | undefined => {
 type Contents = z.infer<typeof ContentsSchema>;
 /** Largest repository a maintainer can add: it is copied on the disk of the server. */
 const MAX_REPOSITORY_KB = 500 * 1024;
+/** Bytes of files that count as one more request (`Throttle`). */
+const LARGE_ANSWER = 200 * 1024;
 /** The order of `localeCompare`, much faster on a long list. */
 const alphabetical = new Intl.Collator().compare;
 
@@ -632,7 +635,11 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
     }
     // Editors run scripts over the whole catalog.
     const address = user && user.role !== 'reader' ? undefined : options.visitorAddress?.(c);
-    const wait = address ? (c.req.path === '/mcp' ? assistants : throttle).wait(address) : 0;
+    const limit = c.req.path === '/mcp' ? assistants : throttle;
+    const wait = address ? limit.wait(address) : 0;
+    c.set('spend', (more) => {
+      if (address) limit.spend(address, more);
+    });
     if (wait > 0) {
       c.header('retry-after', String(wait));
       return c.json(
@@ -693,6 +700,8 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
       ...(details ? { details } : {}),
     });
   };
+  /** Who sends a count: one subscriber has very many IPv6 addresses, which are one computer here. */
+  const callerOf = (c: Context<Env>): string => network(options.callerAddress?.(c) ?? '');
   const membership = (user: User | null, catalogId: number): Role | undefined => {
     if (!user) return undefined;
     const row = db
@@ -916,9 +925,9 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
       })),
     );
   /** Kept from one reading of the catalog to the next: an install changes no text. */
-  let readyDocs = new Map<number, { from: string; ready: ReadyDoc }>();
-  /** What a request is searched in, by published package. */
-  const searchDocs = (): Map<number, { ready: ReadyDoc }> =>
+  let searched = { index: new SearchIndex([]), docs: new Map<number, { from: string; ready: ReadyDoc }>() };
+  /** What a request is searched in: the published packages, in the order of the index. */
+  const searchDocs = (): { index: SearchIndex; docs: ReadonlyMap<number, unknown> } =>
     memory.get('search', () => {
       const texts = <T extends { package_id: number }>(rows: unknown[]): Map<number, T[]> => {
         const all = new Map<number, T[]>();
@@ -971,11 +980,14 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
           examples: (examples.get(r.id) ?? []).map((x) => x.text),
         };
         const from = JSON.stringify(doc);
-        const before = readyDocs.get(r.id);
+        const before = searched.docs.get(r.id);
         docs.set(r.id, before?.from === from ? before : { from, ready: readyDoc(doc) });
       }
-      readyDocs = docs;
-      return docs;
+      const [now, before] = [[...docs.values()], [...searched.docs.values()]];
+      // In the same order too: the index knows the packages by their place.
+      if (now.length !== before.length || now.some((d, i) => d !== before[i]))
+        searched = { index: new SearchIndex(now.map((d) => d.ready)), docs };
+      return searched;
     });
   const packageById = (id: number): PackageRow =>
     db.prepare('SELECT * FROM packages WHERE id = ?').get(id) as PackageRow;
@@ -1830,15 +1842,12 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
       );
       const slugById = new Map(catalogs.map((r) => [r.id, r.slug]));
       const asked = parseQuery(q ?? '');
-      const docs = asked.terms.length > 0 ? searchDocs() : undefined;
-      const corrected =
-        docs &&
-        correct(
-          q!,
-          [...docs.values()].map((d) => d.ready),
-        );
+      const search = asked.terms.length > 0 ? searchDocs() : undefined;
+      const corrected = search && correct(q!, search.index);
       const query = corrected ? parseQuery(corrected) : asked;
       const { terms } = query;
+      const all = search ? matchAll(search.index, query) : [];
+      const matchOf = new Map([...(search?.docs.keys() ?? [])].map((id, i) => [id, all[i]!]));
       const matches = new Map<number, Match>();
       const wanted = publishedPackages().filter(({ row: r, tools, tags, owner }) => {
         if (!slugById.has(r.catalog_id)) return false;
@@ -1847,8 +1856,8 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
         if (featured === 'true' && r.featured !== 1) return false;
         if (order && !order.has(r.id)) return false;
         if (tag && !tags.has(tag.toLowerCase())) return false;
-        if (!docs) return true;
-        const m = matchDoc(docs.get(r.id)!.ready, query);
+        if (!search) return true;
+        const m = matchOf.get(r.id)!;
         if (m.matched === 0) return false;
         matches.set(r.id, m);
         return true;
@@ -1856,7 +1865,7 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
       let rows = wanted.map((p) => p.row);
       const found = [...matches.values()];
       if (terms.length > 0) {
-        weigh(found, query, docs!.size);
+        weigh(found, query, all.length);
         const keep = keeper(found, query);
         rows = rows.filter((r) => keep(matches.get(r.id)!));
       }
@@ -2805,6 +2814,8 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
       const files = db
         .prepare(`${FILES_WITH_TEXT} WHERE f.version_id = ? ORDER BY f.path`)
         .all(v.id) as FileTextRow[];
+      // Some hold several megabytes, all unpacked and sent at once.
+      c.get('spend')(Math.floor(files.reduce((sum, f) => sum + f.size, 0) / LARGE_ANSWER));
       return c.json(
         {
           files: files.map((f) => ({
@@ -3823,13 +3834,16 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
     }),
     (c) => {
       const { installs } = c.req.valid('json');
-      const caller = options.callerAddress?.(c) ?? '';
+      const caller = callerOf(c);
       const named = packageNamed(c);
       let counted = 0;
       for (const { name, tool } of installs) {
         const id = isTool(tool) ? named(name) : undefined;
         if (id === undefined || !installGuard.accept(caller, `${id}:${tool}`)) continue;
-        recordInstall(db, id, tool);
+        memory.quietly(
+          () => recordInstall(db, id, tool),
+          (kept) => kept === 'installs' || kept.startsWith('trend '),
+        );
         counted++;
       }
       return c.json({ counted }, 202);
@@ -3879,7 +3893,7 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
     }),
     (c) => {
       const { outcomes } = c.req.valid('json');
-      const caller = options.callerAddress?.(c) ?? '';
+      const caller = callerOf(c);
       const named = packageNamed(c);
       let counted = 0;
       for (const { name, tool, reason } of outcomes) {
@@ -3888,7 +3902,7 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
         if (tool === undefined ? reason === undefined : !isTool(tool)) continue;
         const id = named(name);
         if (id === undefined || !outcomeGuard.accept(caller, `${id}:${tool ?? ''}:${reason ?? ''}`)) continue;
-        recordOutcome(db, id, { tool, reason: reason as Reason | undefined });
+        memory.quietly(() => recordOutcome(db, id, { tool, reason: reason as Reason | undefined }));
         counted++;
       }
       return c.json({ counted }, 202);
@@ -3950,17 +3964,19 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
           .get(id) as CatalogRow | undefined;
         return row?.visibility === 'public';
       });
-      const visitor = counted ? visitGuard.accept(options.callerAddress?.(c) ?? '', agent ?? '') : undefined;
+      const visitor = counted ? visitGuard.accept(callerOf(c), agent ?? '') : undefined;
       if (counted && visitor)
-        recordVisit(db, {
-          page: counted,
-          click,
-          from: siteName(from),
-          // Only the first page has a search.
-          missed: missed === true && counted === '/',
-          language: languageOf(language),
-          first: visitor === 'new',
-        });
+        memory.quietly(() =>
+          recordVisit(db, {
+            page: counted,
+            click,
+            from: siteName(from),
+            // Only the first page has a search.
+            missed: missed === true && counted === '/',
+            language: languageOf(language),
+            first: visitor === 'new',
+          }),
+        );
       return c.body(null, 204);
     },
   );
@@ -4000,8 +4016,9 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
           'VALIDATION',
           'say it in a few words, without an address, a link or a number',
         );
-      const caller = options.callerAddress?.(c) ?? '';
-      if (requestGuard.accept(caller, words)) return c.json({ received: recordRequest(db, words) }, 202);
+      const caller = callerOf(c);
+      if (requestGuard.accept(caller, words))
+        return c.json({ received: memory.quietly(() => recordRequest(db, words)) }, 202);
       // Asked twice the same day: it is already there.
       if (requestGuard.has(caller, words)) return c.json({ received: true }, 202);
       throw new HttpError(429, 'RATE_LIMITED', 'too many requests today; try again tomorrow');
@@ -4246,12 +4263,18 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
     description:
       'Session token (`POST /api/v1/auth/login` or `POST /api/v1/auth/github`) or API token (`POST /api/v1/tokens`).',
   });
-  app.doc31('/api/v1/openapi.json', openApiConfig(options.publicUrl));
+  // Written once: it describes the code, and takes longer than any answer of the catalog.
+  let described: string | undefined;
+  app.get('/api/v1/openapi.json', (c) => {
+    described ??= JSON.stringify(app.getOpenAPI31Document(openApiConfig(options.publicUrl)));
+    return c.body(described, 200, { 'content-type': 'application/json' });
+  });
   // Remote MCP server of the catalog, read only: assistants search and read the packages without
   // running anything on the user's computer (see mcp.ts).
   app.all('/mcp', (c) =>
     handleMcpRequest(c.req.raw, {
       api: async (path) => app.request(path),
+      spend: c.get('spend'),
       serverVersion: API_VERSION,
       ...(webUrl ? { siteUrl: webUrl } : {}),
     }),

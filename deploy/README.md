@@ -14,6 +14,8 @@ Point the domain and its `www` form at the server:
 
 Caddy asks Let's Encrypt for the certificates on first start: the records must already resolve.
 
+With an `AAAA` record, set `AGENTECA_IPV6=true` in `.env` (step 3; Docker 27 or later). Without it, Docker shows all the visitors who come by IPv6 under one address of its own: they share the limit of requests of a single visitor, and count as one. On a server already running, `docker compose up -d` then creates the network again, with a few seconds of interruption.
+
 ## 2. Server
 
 On Ubuntu 24.04, as a user with `sudo`:

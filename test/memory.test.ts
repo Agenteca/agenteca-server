@@ -36,6 +36,30 @@ describe('what is kept in memory', () => {
     db.close();
   });
 
+  it('survives a count, which only makes what comes from it be computed again', () => {
+    const db = openDb(':memory:');
+    const memory = new Memory(db);
+    const computed: string[] = [];
+    const read = (...keys: string[]) => {
+      computed.length = 0;
+      for (const key of keys) memory.get(key, () => computed.push(key));
+      return [...computed];
+    };
+    expect(read('words', 'installs')).toEqual(['words', 'installs']);
+    memory.quietly(() => addUser(db, 'a@example.test'));
+    expect(read('words', 'installs')).toEqual([]);
+    memory.quietly(
+      () => addUser(db, 'b@example.test'),
+      (key) => key === 'installs',
+    );
+    expect(read('words', 'installs')).toEqual(['installs']);
+    // A real change just before a count is not hidden by it.
+    addUser(db, 'c@example.test');
+    memory.quietly(() => addUser(db, 'd@example.test'));
+    expect(read('words', 'installs')).toEqual(['words', 'installs']);
+    db.close();
+  });
+
   it('keeps nothing read in a transaction that is undone', () => {
     const db = openDb(':memory:');
     const memory = new Memory(db);

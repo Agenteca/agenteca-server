@@ -3,11 +3,12 @@ import {
   correct,
   isPartial,
   keeper,
-  matchDoc,
+  matchAll,
   normalize,
   parseQuery,
   readyDoc,
   type SearchDoc,
+  SearchIndex,
   weigh,
 } from '../src/search.js';
 
@@ -34,10 +35,11 @@ const docs: SearchDoc[] = [
   { name: 'marketing', tags: ['marketing'], text: 'Campaigns and content.', parts: ['seo-audit'] },
   { name: 'docx', titles: ['Créer des documents Word'], tags: ['documents'], text: 'Reports and letters.' },
 ];
+const index = new SearchIndex(docs.map(readyDoc));
 const run = (q: string) => {
   const query = parseQuery(q);
-  const all = docs
-    .map((d) => ({ name: d.name, m: matchDoc(readyDoc(d), query) }))
+  const all = matchAll(index, query)
+    .map((m, i) => ({ name: docs[i]!.name, m }))
     .filter((x) => x.m.matched > 0);
   const matches = all.map((x) => x.m);
   weigh(matches, query, docs.length);
@@ -51,7 +53,6 @@ const run = (q: string) => {
   };
 };
 const search = (q: string) => run(q).names;
-const ready = docs.map(readyDoc);
 const terms = (q: string) => parseQuery(q).terms.map((t) => t.word);
 
 describe('reading a request', () => {
@@ -159,17 +160,17 @@ describe('search by need', () => {
     });
     expect(bill.products).toEqual(['azure']);
     expect(invoices.products).toEqual([]);
-    const score = (doc: typeof bill, q: string) => matchDoc(doc, parseQuery(q)).score;
+    const score = (doc: typeof bill, q: string) => matchAll(new SearchIndex([doc]), parseQuery(q))[0]!.score;
     expect(score(invoices, 'faire une facture')).toBeGreaterThan(score(bill, 'faire une facture'));
     expect(score(bill, 'facture azure')).toBeGreaterThan(score(invoices, 'facture azure'));
   });
 
   it('gives more weight to the words that few packages have', () => {
     const query = parseQuery('code spreadsheets');
-    const matches = ready.map((d) => matchDoc(d, query));
+    const matches = matchAll(index, query);
     const [code, sheets] = [matches[0]!, matches[2]!];
     const before = sheets.score / code.score;
-    weigh(matches, query, ready.length);
+    weigh(matches, query, docs.length);
     expect(sheets.score / code.score).toBeGreaterThan(before);
   });
 
@@ -181,12 +182,52 @@ describe('search by need', () => {
   });
 });
 
+describe('the index of the words', () => {
+  const worth = (q: string, doc: Partial<SearchDoc>) =>
+    matchAll(new SearchIndex([readyDoc({ name: 'x', tags: [], text: '', ...doc })]), parseQuery(q))[0]!
+      .matched;
+  it('finds a word, its plural, its beginning, and a set phrase', () => {
+    expect(worth('zebra', { text: 'Two zebras.' })).toBe(1);
+    expect(worth('zebra', { text: 'A zebrafish.' })).toBe(1);
+    expect(worth('zebra', { text: 'A subzebra.' })).toBe(0);
+    expect(worth('zeb', { text: 'A zebra.' })).toBe(0);
+    expect(worth('zeb', { name: 'my-zebra' })).toBe(1);
+    expect(worth('ebra', { name: 'my-zebra' })).toBe(0);
+    expect(worth('zebra', { name: 'myzebra' })).toBe(1);
+    expect(worth('réseaux sociaux', { text: 'For social media.' })).toBe(1);
+    expect(worth('compte rendu', { text: 'Rendu des images de chaque compte.' })).toBe(0);
+  });
+
+  it('finds Chinese inside the words, one character or several', () => {
+    expect(worth('市', { text: '在市场上' })).toBe(1);
+    expect(worth('市场', { text: '在市场上' })).toBe(1);
+    expect(worth('市场', { text: '城市的广场' })).toBe(0);
+  });
+
+  it('answers the longest request in a moment', () => {
+    const many = new SearchIndex(
+      Array.from({ length: 400 }, (_, n) =>
+        readyDoc({
+          name: `package-${n}`,
+          tags: ['data'],
+          text: `Reviews contract ${n} in detail. `.repeat(20),
+        }),
+      ),
+    );
+    const long = 'review contract data design report image video email test code '.repeat(4).slice(0, 200);
+    const start = performance.now();
+    for (let n = 0; n < 20; n++) matchAll(many, parseQuery(correct(`${long} abcdefg${n}`, many) ?? long));
+    // About 2 ms each; reading every text took fifty times longer.
+    expect((performance.now() - start) / 20).toBeLessThan(40);
+  });
+});
+
 describe('typing mistakes', () => {
   it('corrects a word that no package has into the closest known one', () => {
-    expect(correct('powerpint', ready)).toBe('powerpoint');
-    expect(correct('relire un contart', ready)).toBe('relire un contrat');
-    expect(correct('vidoe', ready)).toBe('video');
-    expect(correct('exel', ready)).toBe('excel');
+    expect(correct('powerpint', index)).toBe('powerpoint');
+    expect(correct('relire un contart', index)).toBe('relire un contrat');
+    expect(correct('vidoe', index)).toBe('video');
+    expect(correct('exel', index)).toBe('excel');
   });
 
   it('leaves alone the words it knows, those of the catalog and those close to nothing', () => {
@@ -200,8 +241,8 @@ describe('typing mistakes', () => {
       'c#',
       '发票',
     ])
-      expect(correct(q, ready)).toBeUndefined();
+      expect(correct(q, index)).toBeUndefined();
     // Another word, not a mistake: "write".
-    expect(correct('wrike', ready)).toBeUndefined();
+    expect(correct('wrike', index)).toBeUndefined();
   });
 });

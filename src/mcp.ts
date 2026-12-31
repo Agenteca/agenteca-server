@@ -12,6 +12,8 @@ import { z } from 'zod';
 export interface RemoteMcpOptions {
   /** Calls the public API of this server (`/api/v1/…`), in process. */
   api: (path: string) => Promise<Response>;
+  /** Counts the other calls of a request that holds several. */
+  spend?: (more: number) => void;
   /** Version of the server, given to the client. */
   serverVersion: string;
   /** Public address of the site: its pages. */
@@ -464,6 +466,13 @@ export function createRemoteMcp(opts: RemoteMcpOptions): McpServer {
 
 /** Answers one MCP request (stateless: a server and a transport per request, JSON answers). */
 export async function handleMcpRequest(request: Request, opts: RemoteMcpOptions): Promise<Response> {
+  if (request.method === 'POST') {
+    const calls: unknown = await request
+      .clone()
+      .json()
+      .catch(() => undefined);
+    if (Array.isArray(calls)) opts.spend?.(calls.length - 1);
+  }
   const server = createRemoteMcp(opts);
   const transport = new WebStandardStreamableHTTPServerTransport({
     sessionIdGenerator: undefined,

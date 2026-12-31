@@ -244,6 +244,31 @@ describe('requests for extensions', () => {
     expect((await ask(off.h, 'pdf')).status).toBe(404);
   });
 
+  it('count the IPv6 addresses of one subscriber as one', async () => {
+    const { h, seen, rows } = await site();
+    const added = await h.call('POST', '/api/v1/packages', {
+      token: h.tokens.editor,
+      body: { source: SOURCE },
+    });
+    const home = (n: number) => `2001:db8:12:34::${n}`;
+    const count = async (path: string, body: unknown, n: number) =>
+      (await h.call('POST', path, { body, headers: { 'x-test-caller': home(n) } })).body.counted;
+    const { name } = added.body.package;
+    const installs = { installs: [{ name, tool: 'claude' }] };
+    const outcomes = { outcomes: [{ name, tool: 'claude' }] };
+    for (const [path, body] of [
+      ['/api/v1/installs', installs],
+      ['/api/v1/outcomes', outcomes],
+    ] as const)
+      expect([await count(path, body, 1), await count(path, body, 2)]).toEqual([1, 0]);
+    for (let n = 0; n < 10; n++) expect((await ask(h, `idea ${n}`, home(n))).status).toBe(202);
+    expect((await ask(h, 'one more', home(11))).status).toBe(429);
+    await seen({ page: '/' }, home(1));
+    await seen({ page: '/' }, home(2));
+    await seen({ page: '/' }, '2001:db8:12:35::1');
+    expect(rows()).toContainEqual({ kind: 'visitor', name: '', page: '', count: 2 });
+  });
+
   it('stop at 500 different ones a day, and leave after a year', async () => {
     const { h } = await site();
     const old = new Date('2026-01-01T10:00:00Z');

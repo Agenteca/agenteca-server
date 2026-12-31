@@ -106,6 +106,12 @@ services:
       server:
         condition: service_healthy
 
+# With an IPv6 address, the server must see the ones of its visitors: without this, Docker shows them all
+# as one, which would be counted once and slowed down for all the others.
+networks:
+  default:
+    enable_ipv6: ${AGENTECA_IPV6:-false}
+
 volumes:
   agenteca-data:
   caddy-data:

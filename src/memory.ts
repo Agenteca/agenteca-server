@@ -11,6 +11,8 @@ export class Memory {
   readonly #here: { get(): unknown };
   readonly #elsewhere: { get(): unknown };
   readonly #kept = new Map<string, unknown>();
+  /** Rows written that change nothing of what is kept. */
+  #quiet = 0;
   #version = '';
 
   constructor(db: Db) {
@@ -23,7 +25,7 @@ export class Memory {
   get<T>(key: string, compute: () => T): T {
     // Written in a transaction that may still be undone.
     if (this.#db.inTransaction) return compute();
-    const version = `${String(this.#here.get())}/${String(this.#elsewhere.get())}`;
+    const version = `${Number(this.#here.get()) - this.#quiet}/${String(this.#elsewhere.get())}`;
     if (version !== this.#version) {
       this.#kept.clear();
       this.#version = version;
@@ -32,5 +34,19 @@ export class Memory {
     const value = compute();
     this.#kept.set(key, value);
     return value;
+  }
+
+  /**
+   * Writes a count: anyone can cause one, and the whole catalog would be read again each time. Only what
+   * `changes` names is forgotten; without it, nothing that is kept here comes from what is written.
+   */
+  quietly<T>(write: () => T, changes: (key: string) => boolean = () => false): T {
+    const before = Number(this.#here.get());
+    try {
+      return write();
+    } finally {
+      this.#quiet += Number(this.#here.get()) - before;
+      for (const key of this.#kept.keys()) if (changes(key)) this.#kept.delete(key);
+    }
   }
 }

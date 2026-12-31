@@ -32,6 +32,14 @@ export class Throttle {
     return 0;
   }
 
+  /** Counts what a request that went on really asked for: `more` requests besides itself. */
+  spend(address: string, more: number, now = Date.now()): void {
+    const key = network(address);
+    const known = this.#left.get(key);
+    if (this.#perSecond <= 0 || !known || more <= 0) return;
+    this.#left.set(key, { requests: this.#refilled(known, now) - more, at: now });
+  }
+
   #refilled(known: { requests: number; at: number }, now: number): number {
     return Math.min(this.#burst, known.requests + (Math.max(0, now - known.at) / 1000) * this.#perSecond);
   }
