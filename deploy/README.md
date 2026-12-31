@@ -40,7 +40,7 @@ Open a new session so that the `docker` group applies.
 
 ## 3. Sources and configuration
 
-As long as `@agenteca/core` 0.2 and the images are not published, the images are built on the server from the three repositories, side by side:
+The images are not published: they are built on the server from the three repositories, side by side:
 
 ```bash
 sudo mkdir -p /opt/agenteca && sudo chown "$USER" /opt/agenteca && cd /opt/agenteca && for r in agenteca-core agenteca-server agenteca-web; do git clone https://github.com/agenteca/$r.git; done

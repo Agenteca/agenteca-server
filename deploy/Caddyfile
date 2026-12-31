@@ -1,3 +1,17 @@
+# When a page cannot be served, the log says which one, never who asked for it nor the words of a search.
+{
+	log {
+		format filter {
+			request>remote_ip delete
+			request>remote_port delete
+			request>client_ip delete
+			request>headers delete
+			request>tls delete
+			request>uri regexp \?.* ""
+		}
+	}
+}
+
 {$AGENTECA_DOMAIN} {
 	encode zstd gzip
 

@@ -18,5 +18,6 @@ docker compose exec -T server rm -f /data/backup.sqlite
 # gzip erases the plain copy only once the compressed one is written.
 nice -n 19 gzip "$DEST/agenteca-$STAMP.sqlite"
 gzip -t "$DEST/agenteca-$STAMP.sqlite.gz"
-find "$DEST" \( -name 'agenteca-*.sqlite' -o -name 'agenteca-*.sqlite.gz' \) -mtime +"$KEEP_DAYS" -delete
+# In minutes: find counts whole days, and would keep a copy up to two days more than announced.
+find "$DEST" \( -name 'agenteca-*.sqlite' -o -name 'agenteca-*.sqlite.gz' \) -mmin +$((KEEP_DAYS * 1440 - 60)) ! -name "agenteca-$STAMP.*" -delete
 echo "Saved $DEST/agenteca-$STAMP.sqlite.gz"

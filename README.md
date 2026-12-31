@@ -2,19 +2,13 @@
 
 REST API and index of the AI agent catalog. The server reads git repositories (tags, manifests, content), scans them and makes them searchable. It serves the `ahub` CLI, the `agenteca-web` site and the editor extensions.
 
-> Status: 0.1.0. Neither the npm package nor the Docker image is published.
+> It runs [agenteca.org](https://agenteca.org). Neither the npm package nor the Docker image is published: it is built from source, as below. To install the whole site for a company, see [agenteca-ee](https://github.com/Agenteca/agenteca-ee).
 
 The server **reads** repositories; it runs nothing they contain.
 
 ## Getting started
 
-With Docker, once the images are published:
-
-```bash
-docker compose up -d
-```
-
-Until then, from source, with the `agenteca-core`, `agenteca-server` and `agenteca-web` repositories side by side:
+With Docker, from source, with the `agenteca-core`, `agenteca-server` and `agenteca-web` repositories side by side:
 
 ```bash
 docker compose -f compose.yaml -f compose.dev.yaml up --build

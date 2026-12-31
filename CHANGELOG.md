@@ -7,6 +7,7 @@ This project follows [Semantic Versioning](https://semver.org/) and the
 
 ### Security
 
+- When a page cannot be served, the log of the front server (Caddy) no longer keeps the address of the visitor nor the words of the search.
 - A search made up to be long no longer holds up the others: words are looked up in an index of the catalog instead of being compared with every text. The longest request takes a few milliseconds of processor instead of 150, and the answers are the same.
 - Several calls to the MCP server in one request, and the largest files, count as several requests of their address.
 - One subscriber has very many IPv6 addresses: they count as one in the installs, the failures, the visits and the requests for extensions, as they already did for the limit of requests.
@@ -24,6 +25,7 @@ This project follows [Semantic Versioning](https://semver.org/) and the
 
 ### Fixed
 
+- `deploy/backup.sh` erases the copies after the number of days asked: they stayed up to two days more.
 - Deployment: a server that no longer answers, without having stopped, is started again after two to three minutes. Docker only called it unhealthy, and the site stayed down.
 - Without the private key of its GitHub App, the server says in its logs which file is missing and what to do. The steps to bring the catalog back on a new machine are in `deploy/README.md`, tried from a real copy.
 - A visit or an install that is counted no longer empties what the server keeps in memory: the next search took ten times longer.
