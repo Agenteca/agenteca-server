@@ -45,6 +45,7 @@ const PAGES = new Set([
   '/download',
   '/guide',
   '/legal',
+  '/mcp',
   '/privacy',
   '/publish',
   '/selection',

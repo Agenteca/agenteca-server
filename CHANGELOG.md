@@ -8,6 +8,7 @@ This project follows [Semantic Versioning](https://semver.org/) and the
 ### Added
 
 - `GET /api/v1/packages` gives the first example of request of each package (`examples`), so that `ahub` can end an installation with something to ask, without another request.
+- The address of the MCP server, opened in a browser, shows the page of the site that says how to connect it (`deploy/Caddyfile`). Nothing changes for the assistants.
 
 ### Security
 

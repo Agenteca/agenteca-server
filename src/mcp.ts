@@ -478,7 +478,8 @@ export async function handleMcpRequest(request: Request, opts: RemoteMcpOptions)
   if (['GET', 'HEAD', 'DELETE'].includes(request.method)) {
     return Response.json(
       { jsonrpc: '2.0', id: null, error: { code: -32000, message: 'Method not allowed: use POST' } },
-      { status: 405, headers: { allow: 'POST' } },
+      // A browser gets a page at the same address, from the site.
+      { status: 405, headers: { allow: 'POST', vary: 'Accept' } },
     );
   }
   if (request.method === 'POST') {
