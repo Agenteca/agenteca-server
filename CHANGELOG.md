@@ -7,6 +7,7 @@ This project follows [Semantic Versioning](https://semver.org/) and the
 
 ### Security
 
+- With core 0.13.1, a hook written with `command` and `args` is judged whole: those that start a script of the package are no longer shown as installed (`mercadopago` and `stripe` in the catalog). The skill for OpenCode runs `ahub` 0.15.1.
 - When a page cannot be served, the log of the front server (Caddy) no longer keeps the address of the visitor nor the words of the search.
 - A search made up to be long no longer holds up the others: words are looked up in an index of the catalog instead of being compared with every text. The longest request takes a few milliseconds of processor instead of 150, and the answers are the same.
 - Several calls to the MCP server in one request, and the largest files, count as several requests of their address.
@@ -25,6 +26,7 @@ This project follows [Semantic Versioning](https://semver.org/) and the
 
 ### Fixed
 
+- The MCP server answers 405 to a client that asks for a stream of news, which it does not have, instead of an empty stream closed at once: Antigravity opened it five times, then dropped the connection.
 - `deploy/backup.sh` erases the copies after the number of days asked: they stayed up to two days more.
 - Deployment: a server that no longer answers, without having stopped, is started again after two to three minutes. Docker only called it unhealthy, and the site stayed down.
 - Without the private key of its GitHub App, the server says in its logs which file is missing and what to do. The steps to bring the catalog back on a new machine are in `deploy/README.md`, tried from a real copy.

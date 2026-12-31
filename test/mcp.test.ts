@@ -49,6 +49,15 @@ describe('remote MCP server (/mcp)', () => {
     expect(tools.every((t) => t.annotations.readOnlyHint)).toBe(true);
   });
 
+  it('says that it has no stream to open and no session to end', async () => {
+    const { h } = await setup();
+    for (const method of ['GET', 'DELETE']) {
+      const res = await h.call(method, '/mcp', { headers: { accept: 'text/event-stream' } });
+      expect(res.status).toBe(405);
+      expect(res.body).toMatchObject({ jsonrpc: '2.0', id: null });
+    }
+  });
+
   it('searches the catalog, by words or by publisher, and gives the install command', async () => {
     const { rpc } = await setup();
     const found = (await rpc('tools/call', { name: 'catalog_search', arguments: { query: 'relecture' } }))

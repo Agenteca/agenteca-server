@@ -466,6 +466,14 @@ export function createRemoteMcp(opts: RemoteMcpOptions): McpServer {
 
 /** Answers one MCP request (stateless: a server and a transport per request, JSON answers). */
 export async function handleMcpRequest(request: Request, opts: RemoteMcpOptions): Promise<Response> {
+  // There is nothing to push and no session to end. An empty stream, closed at once, made some
+  // clients open it again and again, then drop the connection: the standard has 405 for this.
+  if (['GET', 'HEAD', 'DELETE'].includes(request.method)) {
+    return Response.json(
+      { jsonrpc: '2.0', id: null, error: { code: -32000, message: 'Method not allowed: use POST' } },
+      { status: 405, headers: { allow: 'POST' } },
+    );
+  }
   if (request.method === 'POST') {
     const calls: unknown = await request
       .clone()
