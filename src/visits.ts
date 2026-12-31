@@ -41,6 +41,7 @@ export type Click = (typeof CLICKS)[number];
 const PAGES = new Set([
   '/',
   '/collections',
+  '/compatibility',
   '/download',
   '/guide',
   '/legal',
