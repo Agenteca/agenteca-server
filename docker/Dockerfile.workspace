@@ -25,9 +25,10 @@ COPY --from=build /ws/agenteca-core/dist ./agenteca-core/dist
 COPY --from=build /ws/agenteca-server/package.json /ws/agenteca-server/openapi.json ./agenteca-server/
 COPY --from=build /ws/agenteca-server/dist ./agenteca-server/dist
 COPY agenteca-server/app ./agenteca-server/app
+COPY agenteca-server/docker/health.mjs ./health.mjs
 RUN mkdir -p /data && chown node:node /data
 USER node
 VOLUME /data
 EXPOSE 8080
-HEALTHCHECK --interval=30s --timeout=3s --start-period=10s CMD node -e "fetch('http://127.0.0.1:'+(process.env.PORT||8080)+'/healthz').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"
+HEALTHCHECK --interval=30s --timeout=15s --start-period=10s CMD node health.mjs "http://127.0.0.1:${PORT}/healthz" agenteca-server/dist/main.js
 CMD ["node", "agenteca-server/dist/main.js"]

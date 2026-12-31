@@ -44,7 +44,8 @@ services:
   server:
     image: ghcr.io/agenteca/agenteca-server:${AGENTECA_VERSION:-latest}
     restart: unless-stopped
-    # Clears away the git processes stopped halfway: the server alone would let them pile up.
+    # Clears away the git processes stopped halfway: the server alone would let them pile up. Also lets the
+    # health check of the image stop a server that no longer answers, which starts it again.
     init: true
     logging: *logging
     security_opt: ['no-new-privileges:true']
@@ -88,6 +89,8 @@ services:
   web:
     image: ghcr.io/agenteca/agenteca-web:${AGENTECA_VERSION:-latest}
     restart: unless-stopped
+    # Lets the health check of the image stop a site that no longer answers, which starts it again.
+    init: true
     logging: *logging
     security_opt: ['no-new-privileges:true']
     cap_drop: [ALL]

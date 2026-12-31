@@ -24,6 +24,8 @@ This project follows [Semantic Versioning](https://semver.org/) and the
 
 ### Fixed
 
+- Deployment: a server that no longer answers, without having stopped, is started again after two to three minutes. Docker only called it unhealthy, and the site stayed down.
+- Without the private key of its GitHub App, the server says in its logs which file is missing and what to do. The steps to bring the catalog back on a new machine are in `deploy/README.md`, tried from a real copy.
 - A visit or an install that is counted no longer empties what the server keeps in memory: the next search took ten times longer.
 - `openapi.json` is written once instead of at each request.
 - Search puts first what does the job asked: a word that few packages have weighs more than one found everywhere ("web scraping"), a verb that goes with any subject weighs less than the subject ("write tests"), and a package made for one product comes after those made for everybody unless the product is named ("invoice" no longer starts with the cost of Azure). About fifty more needs are known in the five languages (forms, sign-in, lawsuits, parcels, outages…), and a Latin word is read among Chinese ones ("做一个PPT").

@@ -69,10 +69,10 @@ Without `AGENTECA_ADMIN_PASSWORD`, the password of the first administrator is pr
 Only with `AGENTECA_SPACES` on, and only to link GitHub repositories. Create the app with the settings given in the README of the server ("GitHub"), then generate a client secret and a private key on its page. Write the client ID and the secret into `.env`, with `AGENTECA_GITHUB_APP_KEY_FILE=/data/github-app.pem`, and put the key where the server alone reads it:
 
 ```bash
-docker compose exec -T server sh -c 'umask 077; cat > /data/github-app.pem' < github-app.pem
+docker compose -f compose.yaml -f compose.build.yaml run --rm --no-deps -T server sh -c 'umask 077; cat > /data/github-app.pem' < github-app.pem
 ```
 
-Then delete the file you downloaded, and start the server again. The backups leave this key out; if it is lost, generate another one on GitHub and delete the old one there.
+Then delete the file you downloaded, and start the server again. With these three settings and no key in its place, the server does not start, and says so in its logs. The backups leave this key out; if it is lost, generate another one on GitHub and delete the old one there.
 
 ## 5. Backups
 
@@ -92,6 +92,10 @@ docker compose cp server:/data/space.key ./space.key
 
 Without it, a restored database asks for every reading key again; nothing else is lost.
 
+The copies also leave out `.env` and, if you use it, `/data/github-app.pem`. Keep `.env` with the secret above: everything in it can be created again at GitHub, Google and Microsoft, but one by one.
+
+Copies that stay on the server are lost with it: bring them to another machine every day.
+
 To put a copy back, in place of the present database (what was written since is lost):
 
 ```bash
@@ -102,6 +106,26 @@ dc start server
 ```
 
 An older version of the server does not read a database that a newer one has opened: to go back to it, put back the copy made before the update too.
+
+### On a new machine
+
+When the server is lost. Follow steps 2 and 3 with the `.env` you kept, then, before the first start:
+
+```bash
+alias dc='docker compose -f compose.yaml -f compose.build.yaml'
+dc build
+gunzip -c agenteca-<date>.sqlite.gz | dc run --rm --no-deps -T server sh -c 'cat > /data/agenteca.sqlite'
+dc run --rm --no-deps -T server sh -c 'umask 077; cat > /data/space.key' < space.key
+dc run --rm --no-deps -T server sh -c 'umask 077; cat > /data/github-app.pem' < github-app.pem
+```
+
+The last two only if you use them. Point the DNS records at the new machine, wait until they resolve to it, then `dc up -d`: Caddy asks for new certificates by itself. Put the daily copy back in `crontab -e`, and delete the keys you brought.
+
+## If something stops
+
+- A program that crashes is started again at once by Docker, and all of them are after a restart of the machine.
+- A program that no longer answers is stopped by its health check after two to three minutes, then started again (`docker inspect -f '{{.RestartCount}}' deploy-server-1` counts it). One that has not answered yet since it started is left alone: a change of the database can be long.
+- Nothing here warns you when the whole machine is down: have the address checked from elsewhere.
 
 ## 6. Update
 

@@ -206,6 +206,18 @@ async function privateSpaces(
   };
 }
 
+/** The private key of the GitHub App. The backups leave it out: it is missing on a new machine. */
+function appKey(file: string): string {
+  try {
+    return readFileSync(file, 'utf8');
+  } catch (e) {
+    throw new Error(
+      `the private key of the GitHub App cannot be read (${(e as NodeJS.ErrnoException).code}): put it back in ` +
+        `${file}, or empty the three AGENTECA_GITHUB_APP_CLIENT_ID, _CLIENT_SECRET and _KEY_FILE to start without it`,
+    );
+  }
+}
+
 /** The GitHub App of the spaces, when this server has one. */
 function githubApp(rules: NetworkRules): GitHubApp | undefined {
   const {
@@ -223,7 +235,7 @@ function githubApp(rules: NetworkRules): GitHubApp | undefined {
   return new GitHubApp({
     clientId,
     clientSecret,
-    privateKey: readFileSync(keyFile, 'utf8'),
+    privateKey: appKey(keyFile),
     rules,
     ...(webUrl ? { webUrl } : {}),
     ...(apiUrl ? { apiUrl } : {}),
