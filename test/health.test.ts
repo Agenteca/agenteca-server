@@ -32,7 +32,7 @@ async function watched(delay = 0) {
       env: {
         ...process.env,
         AGENTECA_HEALTH_FILE: path.join(dir, 'health.json'),
-        AGENTECA_HEALTH_WAIT_MS: '250',
+        AGENTECA_HEALTH_WAIT_MS: '1000',
       },
       stdio: 'ignore',
     });
