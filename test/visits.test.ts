@@ -80,6 +80,14 @@ describe('visits of the site', () => {
     });
     expect(report.body.days).toHaveLength(7);
     expect(report.body.days.at(-1)).toMatchObject({ visitors: 2, pages: 3, clicks: 1, installs: 0 });
+    // The steps from the site to an install, day by day.
+    const steps = (d: { home: number; extensions: number; installClicks: number }) => [
+      d.home,
+      d.extensions,
+      d.installClicks,
+    ];
+    expect(steps(report.body.days.at(-1))).toEqual([2, 1, 1]);
+    expect(steps(report.body.days[0])).toEqual([0, 0, 0]);
   });
 
   it('are read by the administrators only', async () => {

@@ -4092,6 +4092,12 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
                 clicks: z.number().int(),
                 installs: z.number().int(),
                 missed: z.number().int().openapi({ description: 'Searches that found nothing.' }),
+                home: z.number().int().openapi({ description: 'Times the home page was seen.' }),
+                extensions: z
+                  .number()
+                  .int()
+                  .openapi({ description: 'Times a page of an extension was seen.' }),
+                installClicks: z.number().int().openapi({ description: 'Uses of the buttons that install.' }),
               }),
             ),
             pages: PageCount,

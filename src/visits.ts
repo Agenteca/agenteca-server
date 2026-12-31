@@ -185,6 +185,10 @@ export interface VisitReport extends OutcomeReport {
     clicks: number;
     installs: number;
     missed: number;
+    /** The steps from the site to an install: the home page, the pages of extensions, the buttons that install. */
+    home: number;
+    extensions: number;
+    installClicks: number;
   }>;
   pages: Array<{ page: string; name: string | null; count: number }>;
   clicks: Array<{ click: string; count: number }>;
@@ -200,6 +204,9 @@ export interface VisitReport extends OutcomeReport {
   spaces: { total: number; recent: number };
 }
 
+/** The buttons that lead to an install. */
+const INSTALLS = "name IN ('install', 'open-app', 'open-vscode')";
+
 /** The totals of the last days, for the administrators. */
 export function visitReport(db: Db, days: number, now = new Date()): VisitReport {
   const first = day(new Date(now.getTime() - (days - 1) * DAY_MS));
@@ -207,7 +214,17 @@ export function visitReport(db: Db, days: number, now = new Date()): VisitReport
   const perDay = new Map<string, VisitReport['days'][number]>();
   for (let i = 0; i < days; i++) {
     const d = day(new Date(now.getTime() - (days - 1 - i) * DAY_MS));
-    perDay.set(d, { day: d, visitors: 0, pages: 0, clicks: 0, installs: 0, missed: 0 });
+    perDay.set(d, {
+      day: d,
+      visitors: 0,
+      pages: 0,
+      clicks: 0,
+      installs: 0,
+      missed: 0,
+      home: 0,
+      extensions: 0,
+      installClicks: 0,
+    });
   }
   const column = { visitor: 'visitors', page: 'pages', click: 'clicks', missed: 'missed' } as const;
   for (const r of all<{ day: string; kind: keyof typeof column; n: number }>(
@@ -216,6 +233,21 @@ export function visitReport(db: Db, days: number, now = new Date()): VisitReport
   )) {
     const line = perDay.get(r.day);
     if (line) line[column[r.kind]] = r.n;
+  }
+  for (const { day: d, ...steps } of all<{
+    day: string;
+    home: number;
+    extensions: number;
+    installClicks: number;
+  }>(
+    `SELECT day, COALESCE(SUM(CASE WHEN kind = 'page' AND page = '/' THEN count END), 0) AS home,
+       COALESCE(SUM(CASE WHEN kind = 'page' AND page LIKE '/packages/%' THEN count END), 0) AS extensions,
+       COALESCE(SUM(CASE WHEN kind = 'click' AND ${INSTALLS} THEN count END), 0) AS installClicks
+     FROM site_counts WHERE day >= ? GROUP BY day`,
+    first,
+  )) {
+    const line = perDay.get(d);
+    if (line) Object.assign(line, steps);
   }
   for (const r of all<{ day: string; n: number }>(
     'SELECT day, SUM(count) AS n FROM package_installs WHERE day >= ? GROUP BY day',
@@ -249,7 +281,7 @@ export function visitReport(db: Db, days: number, now = new Date()): VisitReport
     ),
     installClicks: named(
       all(
-        "SELECT page, SUM(count) AS count FROM site_counts WHERE day >= ? AND kind = 'click' AND name IN ('install', 'open-app', 'open-vscode') GROUP BY page ORDER BY count DESC, page LIMIT 20",
+        `SELECT page, SUM(count) AS count FROM site_counts WHERE day >= ? AND kind = 'click' AND ${INSTALLS} GROUP BY page ORDER BY count DESC, page LIMIT 20`,
         first,
       ),
     ),

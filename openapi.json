@@ -8408,6 +8408,18 @@
                           "missed": {
                             "type": "integer",
                             "description": "Searches that found nothing."
+                          },
+                          "home": {
+                            "type": "integer",
+                            "description": "Times the home page was seen."
+                          },
+                          "extensions": {
+                            "type": "integer",
+                            "description": "Times a page of an extension was seen."
+                          },
+                          "installClicks": {
+                            "type": "integer",
+                            "description": "Uses of the buttons that install."
                           }
                         },
                         "required": [
@@ -8416,7 +8428,10 @@
                           "pages",
                           "clicks",
                           "installs",
-                          "missed"
+                          "missed",
+                          "home",
+                          "extensions",
+                          "installClicks"
                         ]
                       }
                     },

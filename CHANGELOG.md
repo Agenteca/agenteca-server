@@ -16,6 +16,7 @@ This project follows [Semantic Versioning](https://semver.org/) and the
 
 ### Added
 
+- `GET /api/v1/visits` tells, day by day, how many times the home page and the pages of extensions were seen, and how many times a button that installs was used. Nothing more is stored.
 - `GET /api/v1/packages?collection=…&choices=all` gives the first example of request of each package, in the language asked for: the page of a profession shows it under each box.
 - `GET /api/v1/catalogs/{slug}/packages/{name}`: the details of a package from its name, for the addresses of the site (`/packages/pdf`). Their visits stay counted with those of the numbered address.
 - What an installation leaves out: `contents.hooks[].notInstalled` for the hooks that start a script of the package, which the totals no longer count, and `contents.workflows`. The packages already in the catalog get it at the first round after the server starts.
