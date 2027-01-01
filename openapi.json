@@ -6396,8 +6396,8 @@
         "tags": [
           "Packages"
         ],
-        "summary": "One skill as a ZIP file, for an application where a person adds it by hand",
-        "description": "For the applications listed in `chatApps` of the version. The files are the ones of the author, with `SOURCE.txt`, which says where they come from.",
+        "summary": "One skill as a file, for an application where a person adds it by hand",
+        "description": "For the applications listed in `chatApps` of the version. It is a ZIP archive, whatever its name: `.skill` is the one that the Claude app opens by itself. The files are the ones of the author, with `SOURCE.txt`, which says where they come from.",
         "parameters": [
           {
             "schema": {
@@ -6422,8 +6422,8 @@
           {
             "schema": {
               "type": "string",
-              "pattern": "^[a-z0-9-]{1,64}\\.zip$",
-              "example": "docx.zip"
+              "pattern": "^[a-z0-9-]{1,64}\\.(?:skill|zip)$",
+              "example": "docx.skill"
             },
             "required": true,
             "name": "file",

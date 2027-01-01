@@ -75,9 +75,13 @@ describe('a skill as a ZIP file', () => {
     await choose(h, id, ['claude-app', 'gemini-app'], h.tokens.admin);
     const dir = await tmpDir();
     const read = async (app: string) => {
-      const r = await h.raw('GET', `/api/v1/packages/${id}/versions/1.0.0/skills/letter.zip?app=${app}`);
-      expect(r.headers.get('content-type')).toBe('application/zip');
-      expect(r.headers.get('content-disposition')).toBe('attachment; filename="letter.zip"');
+      const [file, type] =
+        app === 'claude-app'
+          ? ['letter.skill', 'application/vnd.anthropic.skill']
+          : ['letter.zip', 'application/zip'];
+      const r = await h.raw('GET', `/api/v1/packages/${id}/versions/1.0.0/skills/${file}?app=${app}`);
+      expect(r.headers.get('content-type')).toBe(type);
+      expect(r.headers.get('content-disposition')).toBe(`attachment; filename="${file}"`);
       await writeFile(path.join(dir, `${app}.zip`), Buffer.from(await r.arrayBuffer()));
       return unzipped(dir, `${app}.zip`);
     };

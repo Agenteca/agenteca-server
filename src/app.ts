@@ -2808,15 +2808,15 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
       method: 'get',
       path: '/api/v1/packages/{id}/versions/{version}/skills/{file}',
       tags: ['Packages'],
-      summary: 'One skill as a ZIP file, for an application where a person adds it by hand',
+      summary: 'One skill as a file, for an application where a person adds it by hand',
       description:
-        'For the applications listed in `chatApps` of the version. The files are the ones of the author, with `SOURCE.txt`, which says where they come from.',
+        'For the applications listed in `chatApps` of the version. It is a ZIP archive, whatever its name: `.skill` is the one that the Claude app opens by itself. The files are the ones of the author, with `SOURCE.txt`, which says where they come from.',
       request: {
         params: VersionParam.extend({
           file: z
             .string()
-            .regex(/^[a-z0-9-]{1,64}\.zip$/)
-            .openapi({ param: { name: 'file', in: 'path' }, example: 'docx.zip' }),
+            .regex(/^[a-z0-9-]{1,64}\.(?:skill|zip)$/)
+            .openapi({ param: { name: 'file', in: 'path' }, example: 'docx.skill' }),
         }),
         query: z.object({ app: ChatAppSchema }),
       },
@@ -2830,13 +2830,13 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
       const { id, version, file } = c.req.valid('param');
       const { pkg, catalog } = readablePackage(c, id);
       const v = versionRow(pkg.id, version);
-      const skill = file.slice(0, -'.zip'.length);
+      const skill = file.replace(/\.(?:skill|zip)$/, '');
       const page = webUrl && catalog.visibility === 'public' ? `${webUrl}/packages/${pkg.id}` : undefined;
       const archive = skillZip(db, pkg, v, c.req.valid('query').app, skill, page);
       if (!archive) throw new HttpError(404, 'NOT_FOUND', 'this skill is not offered as a file');
       c.get('spend')(Math.floor(archive.length / LARGE_ANSWER));
       return c.body(new Uint8Array(archive), 200, {
-        'content-type': 'application/zip',
+        'content-type': file.endsWith('.skill') ? 'application/vnd.anthropic.skill' : 'application/zip',
         'content-disposition': `attachment; filename="${file}"`,
         'x-content-type-options': 'nosniff',
       });
