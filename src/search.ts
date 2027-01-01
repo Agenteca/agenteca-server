@@ -227,6 +227,17 @@ const GROUPS: string[][] = [
   ['créer', 'création', 'create', 'creator', 'crear', '创建', 'बनाना'],
   ['compétence', 'compétences', 'skill', 'skills', 'habilidad', 'habilidades', '技能', 'स्किल'],
   ['agent', 'agents', 'subagent', 'assistant', 'agente', 'agentes', '智能体', 'एजेंट'],
+  // Paperwork, rights, home and homework
+  ['arnaque', 'arnaques', 'escroquerie', 'hameçonnage', 'scam', 'scams', 'fraud', 'phishing', 'smishing', 'fake shop', 'fake store', 'weird text message', 'weird message', 'trust this website', 'trust this site', 'site fiable', 'vente fiable', 'boutique fiable', 'estafa', 'estafas', 'timo', '诈骗', '钓鱼', '骗局', 'धोखाधड़ी', 'ठगी'],
+  ['réclamation', 'réclamations', 'plainte', 'se plaindre', 'mise en demeure', 'complaint', 'complaints', 'complain', 'queja', 'quejas', 'reclamación', 'reclamaciones', '投诉', 'शिकायत'],
+  ['remboursement', 'remboursements', 'rembourser', 'refund', 'refunds', 'money back', 'chargeback', 'chargebacks', 'dispute a charge', 'contester un paiement', 'reembolso', 'devolución', '退款', 'रिफंड', 'पैसे वापस'],
+  ['résilier', 'résiliation', 'cancel a subscription', 'cancel a contract', 'darme de baja', 'darse de baja', 'dar de baja', '取消订阅'],
+  ['impayé', 'impayés', 'impayée', 'impayées', 'ne paie pas', 'recouvrement', 'late payment', 'late payments', 'late invoice', 'overdue', 'unpaid', 'impago', 'impagos', 'factura atrasada', '逾期', '催款', 'बकाया'],
+  ['fiche de paie', 'bulletin de paie', 'bulletin de salaire', 'payslip', 'payslips', 'pay slip', 'pay stub', 'paystub', 'nómina', '工资单', 'वेतन पर्ची'],
+  ['sans gluten', 'sans lait', 'sans œufs', 'gluten free', 'dairy free', 'dairy', 'no eggs', 'vegan', 'vegetarian', 'végan', 'végétarien', 'végétarienne', 'sin gluten', 'sin lácteos', 'vegano', 'vegetariano', '素食', 'शाकाहारी'],
+  ['désencombrer', 'désencombrement', 'rangement', 'ranger ma maison', 'ranger la maison', 'trier mes affaires', 'declutter', 'decluttering', 'tidy', 'tidying', 'ordenar la casa', 'vaciar la casa', '整理房间'],
+  ['devoirs', 'homework', 'deberes', '作业', 'होमवर्क'],
+  ['fiches de révision', 'fiche de révision', 'flashcards', 'flashcard', 'flash cards', 'anki', 'tarjetas de estudio', '记忆卡片', 'फ्लैशकार्ड'],
 ];
 // A product of a group: someone who names it wants that one, and the rest of the group only failing that.
 const PRODUCTS = new Set(

@@ -196,6 +196,10 @@ describe('the needs of everyday life', () => {
     },
     { name: 'gift-advisor', titles: ['Find a gift idea'], tags: [], text: '' },
     { name: 'budget-planner', titles: ['Make a household budget'], tags: [], text: '' },
+    { name: 'suspicious-message', titles: ['Check whether a message is a scam'], tags: [], text: '' },
+    { name: 'complaint-letter', titles: ['Write a complaint letter'], tags: [], text: '' },
+    { name: 'card-dispute', titles: ['Dispute a charge on your card'], tags: [], text: '' },
+    { name: 'flashcards', titles: ['Make flashcards from your notes'], tags: [], text: '' },
     { name: 'runway-api', titles: ['Make videos'], tags: ['video'], text: 'Recipes for the API.' },
     { name: 'legal', titles: ['Read contracts'], tags: [], text: 'Proposes changes to a text.' },
   ];
@@ -215,6 +219,11 @@ describe('the needs of everyday life', () => {
     ["fautes d'orthographe", 'copy-editor'],
     ['idée cadeau', 'gift-advisor'],
     ['ahorrar dinero', 'budget-planner'],
+    ['phishing email', 'suspicious-message'],
+    ['诈骗', 'suspicious-message'],
+    ['réclamation', 'complaint-letter'],
+    ['chargeback', 'card-dispute'],
+    ['fiches de révision', 'flashcards'],
   ])('%s: %s', (q, name) => expect(first(q)).toBe(name));
 
   it('counts the words that go with any subject for little', () => {

@@ -124,6 +124,24 @@ describe('what is sent and read', () => {
     );
   });
 
+  it('weighs the folder of an extension, not the repository that holds it', async () => {
+    const skill = '---\nname: one\ndescription: A skill.\n---\nText.\n';
+    const files = { 'skills/one/SKILL.md': skill, 'skills/two/SKILL.md': skill.replace('one', 'two') };
+    const repo = await gitRepo({ ...files, 'skills/two/big.txt': 'x'.repeat(200_000) }, 'v1.0.0');
+    const h = await harness({ 'github.com/acme/many': repo });
+    const limited = { ...h.indexer, maxBytes: 100_000 };
+    const one = await inspectSource('acme/many/skills/one', limited);
+    expect(one.versions.map((v) => v.version)).toEqual(['1.0.0']);
+    // The rest of the repository is not read, not even for its hash.
+    expect(one.versions[0]!.info.treeSha256).toBeUndefined();
+    const whole = await inspectSource('acme/many/skills/one', h.indexer);
+    expect(whole.versions[0]!.info.treeSha256).toMatch(/^sha256:/);
+    expect((await inspectSource('acme/many/skills/two', h.indexer)).versions[0]!.info.treeSha256).toBe(
+      whole.versions[0]!.info.treeSha256,
+    );
+    await expect(inspectSource('acme/many/skills/two', limited)).rejects.toThrow(/too large to be read/);
+  });
+
   it('copies nothing when the disk is almost full, and erases the copies left unfinished', async () => {
     const repo = await gitRepo(demoPackage('1.0.0'), 'v1.0.0');
     const h = await harness({ 'github.com/acme/demo-pack': repo });

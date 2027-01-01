@@ -251,25 +251,54 @@ export function toolsFromSummary(summary: {
 const MAX_BYTES = 400 * 1024 * 1024;
 const MAX_FILES = 30_000;
 
-/** Refuses a version whose files, once unpacked, would take the memory of the server. */
+const tooLarge = (w: Weight, maxBytes: number): boolean => w.bytes > maxBytes || w.files > MAX_FILES;
+
+/**
+ * Refuses a version whose files, once unpacked, would take the memory of the server: those of its
+ * folder, in a repository that holds others. Returns whether the rest of the repository can be read
+ * too, for its hash.
+ */
 async function assertReasonable(
   ref: DepRef,
   ctx: ProjectContext,
   version: string | undefined,
   maxBytes = MAX_BYTES,
-): Promise<void> {
+): Promise<boolean> {
   const dir = await ensureMirror(repoLocation(ref, ctx.git), ctx.git, false);
   const commit = await revParse(dir, version ?? 'HEAD');
   // A reference that is not there: said by the reading itself.
-  if (!commit) return;
-  const files = (await git(['--git-dir', dir, 'ls-tree', '-r', '-l', '--full-tree', commit])).split('\n');
-  const bytes = files.reduce((sum, line) => sum + (Number(/^\S+ blob \S+ +(\d+)\t/.exec(line)?.[1]) || 0), 0);
-  if (bytes > maxBytes || files.length > MAX_FILES)
+  if (!commit) return true;
+  const folder = ref.virtualPath?.replace(/\/+$/, '');
+  const own = await weigh(dir, commit, folder);
+  if (tooLarge(own, maxBytes))
     throw new IndexError(
       422,
       'REPOSITORY_TOO_LARGE',
-      `the repository is too large to be read (${Math.round(bytes / 1024 / 1024)} MB, ${files.length} files)`,
+      `the repository is too large to be read (${Math.round(own.bytes / 1024 / 1024)} MB, ${own.files} files)`,
     );
+  return !folder || !tooLarge(await weigh(dir, commit), maxBytes);
+}
+
+interface Weight {
+  files: number;
+  bytes: number;
+}
+
+/** Number and size of the files of a commit, or of one folder of it, read from git alone. */
+async function weigh(dir: string, commit: string, folder?: string): Promise<Weight> {
+  const list = [
+    '--git-dir',
+    dir,
+    'ls-tree',
+    '-r',
+    '-l',
+    '--full-tree',
+    commit,
+    ...(folder ? ['--', folder] : []),
+  ];
+  const files = (await git(list)).split('\n').filter(Boolean);
+  const bytes = files.reduce((sum, line) => sum + (Number(/^\S+ blob \S+ +(\d+)\t/.exec(line)?.[1]) || 0), 0);
+  return { files: files.length, bytes };
 }
 
 /** Room kept on the disk of the copies: the database, next to them, stops working without any. */
@@ -380,8 +409,8 @@ async function readSource(source: string, opts: IndexerOptions): Promise<Inspect
   for (const t of targets) {
     const dep = t.ref ? `${base}#${t.ref}` : base;
     try {
-      await assertReasonable(ref, ctx, t.ref, opts.maxBytes);
-      const info = await inspectPackage(ctx, dep, { includeText: true });
+      const wholeTree = await assertReasonable(ref, ctx, t.ref, opts.maxBytes);
+      const info = await inspectPackage(ctx, dep, { includeText: true, wholeTree });
       versions.push({
         version: t.version,
         ref: t.ref ?? refs.defaultBranch ?? 'HEAD',
@@ -397,8 +426,8 @@ async function readSource(source: string, opts: IndexerOptions): Promise<Inspect
   let fromTags = ordered.length > 0;
   if (versions.length === 0 && fromTags) {
     try {
-      await assertReasonable(ref, ctx, undefined, opts.maxBytes);
-      const info = await inspectPackage(ctx, base, { includeText: true });
+      const wholeTree = await assertReasonable(ref, ctx, undefined, opts.maxBytes);
+      const info = await inspectPackage(ctx, base, { includeText: true, wholeTree });
       versions.push({
         version: refs.defaultBranch ?? 'HEAD',
         ref: refs.defaultBranch ?? 'HEAD',
