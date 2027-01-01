@@ -72,6 +72,10 @@ describe('an address on GitHub that changes hands', () => {
     expect(await shown(id)).toBe(404);
     const seen = (await h.call('GET', `/api/v1/packages/${id}`, { token: h.tokens.admin })).body;
     expect(seen).toMatchObject({ status: 'blocked', repositoryChanged: true, latestVersion: '1.0.0' });
+    // The people who installed it are told too: an update would bring what the newcomer wrote.
+    expect((await h.call('GET', '/api/v1/withdrawn')).body.items).toEqual([
+      { source: 'acme/demo-pack', since: seen.updatedAt ?? expect.any(String) },
+    ]);
     expect(await reports()).toMatchObject([{ reason: 'repository', details: 'acme/demo-pack: 1001 → 2002' }]);
     // One report, however many rounds see it, even once a moderator has closed it.
     await refreshAll(h.db, h.indexer, 500, github);

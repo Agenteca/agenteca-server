@@ -532,6 +532,8 @@ export const MIGRATIONS: string[] = [
   UPDATE space_extensions SET tools = json_insert(tools, '$[#]', 'agent-skills')
     WHERE EXISTS (SELECT 1 FROM json_each(tools) WHERE value = 'deepseek');
   `,
+  // 22: A package taken down for the safety of the people who have it: since when they are told (`ahub audit`).
+  'ALTER TABLE packages ADD COLUMN withdrawn_at TEXT',
 ];
 
 /**
@@ -615,6 +617,8 @@ export interface PackageRow {
   status: PackageStatus;
   /** Why the package was removed by a moderator, or blocked by the scan. */
   status_reason: string | null;
+  /** Since when the people who installed it are advised to remove it; null when nothing is said to them. */
+  withdrawn_at: string | null;
   /** Account that added the package (null for packages added before accounts existed, or deleted accounts). */
   owner_user_id: number | null;
   featured: number;

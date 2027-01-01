@@ -3302,13 +3302,23 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
       tags: ['Moderation'],
       summary: 'Takes a package down (administrator)',
       description:
-        'The package disappears from the catalog; its maintainer still sees it, with the reason. Open reports about it are closed.',
+        'The package disappears from the catalog; its maintainer still sees it, with the reason. Open reports about it are closed. With `warn`, its address is added to `GET /api/v1/withdrawn`, so that the people who installed it are advised to remove it.',
       security,
       request: {
         params: IdParam,
         body: {
           required: true,
-          content: { 'application/json': { schema: z.object({ reason: z.string().min(1).max(500) }) } },
+          content: {
+            'application/json': {
+              schema: z.object({
+                reason: z.string().min(1).max(500),
+                warn: z.boolean().default(false).openapi({
+                  description:
+                    'Advise the people who installed it to remove it. The reason is not made public.',
+                }),
+              }),
+            },
+          },
         },
       },
       responses: {
@@ -3322,17 +3332,17 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
     (c) => {
       const { pkg, catalog } = readablePackage(c, c.req.valid('param').id);
       require(c, 'package.delete', catalog);
-      const { reason } = c.req.valid('json');
+      const { reason, warn } = c.req.valid('json');
       const now = new Date().toISOString();
       db.transaction(() => {
         db.prepare(
-          "UPDATE packages SET status = 'removed', status_reason = ?, updated_at = ? WHERE id = ?",
-        ).run(reason, now, pkg.id);
+          "UPDATE packages SET status = 'removed', status_reason = ?, withdrawn_at = ?, updated_at = ? WHERE id = ?",
+        ).run(reason, warn ? now : null, now, pkg.id);
         db.prepare(
           "UPDATE reports SET status = 'actioned', closed_at = ? WHERE package_id = ? AND status = 'open'",
         ).run(now, pkg.id);
       })();
-      audit(c, 'package.remove', 'success', pkg.name, { reason });
+      audit(c, 'package.remove', 'success', pkg.name, { reason, warn });
       return c.json(packageDto(packageById(pkg.id), catalog.slug), 200);
     },
   );
@@ -3361,12 +3371,9 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
           : scanOf(latestVersionRow(pkg)) === 'blocked'
             ? 'the security scan blocks every indexed version'
             : null;
-      db.prepare('UPDATE packages SET status = ?, status_reason = ?, updated_at = ? WHERE id = ?').run(
-        reason ? 'blocked' : 'published',
-        reason,
-        new Date().toISOString(),
-        pkg.id,
-      );
+      db.prepare(
+        'UPDATE packages SET status = ?, status_reason = ?, withdrawn_at = NULL, updated_at = ? WHERE id = ?',
+      ).run(reason ? 'blocked' : 'published', reason, new Date().toISOString(), pkg.id);
       audit(c, 'package.restore', 'success', pkg.name);
       return c.json(packageDto(packageById(pkg.id), catalog.slug), 200);
     },
@@ -4126,6 +4133,47 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
         { counting: visitGuard !== undefined, ...visitReport(db, c.req.valid('query').days) },
         200,
       );
+    },
+  );
+
+  app.openapi(
+    createRoute({
+      method: 'get',
+      path: '/api/v1/withdrawn',
+      tags: ['Packages'],
+      summary: 'The packages that the people who installed them are advised to remove',
+      description:
+        'Taken down by an administrator who chose to warn, or whose address on GitHub now leads to another repository than the one that was added. The list is the same for everybody: `ahub audit` reads it whole and compares it on the computer, so the server does not learn what is installed there.',
+      responses: {
+        200: json(
+          z.object({
+            items: z.array(
+              z.object({
+                source: z.string().openapi({ example: 'acme/skills/review' }),
+                since: z.string().openapi({ description: 'ISO 8601 date and time.' }),
+              }),
+            ),
+          }),
+          'Withdrawn packages, the latest first',
+        ),
+      },
+    }),
+    (c) => {
+      const items = memory.get(
+        'withdrawn',
+        () =>
+          db
+            .prepare(
+              `SELECT p.source, COALESCE(p.withdrawn_at, p.updated_at) AS since
+               FROM packages p JOIN catalogs c ON c.id = p.catalog_id
+               WHERE c.visibility = 'public' AND (
+                 (p.status = 'removed' AND p.withdrawn_at IS NOT NULL)
+                 OR (p.status = 'blocked' AND p.github_repo_other IS NOT NULL))
+               ORDER BY since DESC, p.source LIMIT 10000`,
+            )
+            .all() as Array<{ source: string; since: string }>,
+      );
+      return c.json({ items }, 200);
     },
   );
 

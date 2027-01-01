@@ -7171,7 +7171,7 @@
           "Moderation"
         ],
         "summary": "Takes a package down (administrator)",
-        "description": "The package disappears from the catalog; its maintainer still sees it, with the reason. Open reports about it are closed.",
+        "description": "The package disappears from the catalog; its maintainer still sees it, with the reason. Open reports about it are closed. With `warn`, its address is added to `GET /api/v1/withdrawn`, so that the people who installed it are advised to remove it.",
         "security": [
           {
             "bearerAuth": []
@@ -7200,6 +7200,11 @@
                     "type": "string",
                     "minLength": 1,
                     "maxLength": 500
+                  },
+                  "warn": {
+                    "type": "boolean",
+                    "default": false,
+                    "description": "Advise the people who installed it to remove it. The reason is not made public."
                   }
                 },
                 "required": [
@@ -8814,6 +8819,52 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/withdrawn": {
+      "get": {
+        "tags": [
+          "Packages"
+        ],
+        "summary": "The packages that the people who installed them are advised to remove",
+        "description": "Taken down by an administrator who chose to warn, or whose address on GitHub now leads to another repository than the one that was added. The list is the same for everybody: `ahub audit` reads it whole and compares it on the computer, so the server does not learn what is installed there.",
+        "responses": {
+          "200": {
+            "description": "Withdrawn packages, the latest first",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "source": {
+                            "type": "string",
+                            "example": "acme/skills/review"
+                          },
+                          "since": {
+                            "type": "string",
+                            "description": "ISO 8601 date and time."
+                          }
+                        },
+                        "required": [
+                          "source",
+                          "since"
+                        ]
+                      }
+                    }
+                  },
+                  "required": [
+                    "items"
+                  ]
                 }
               }
             }

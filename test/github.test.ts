@@ -449,6 +449,16 @@ describe('moderation', () => {
     expect(removed.body).toMatchObject({ status: 'removed', statusReason: 'Reads private keys.' });
     expect((await h.call('GET', `/api/v1/packages/${id}`)).status).toBe(404);
     expect((await h.call('GET', '/api/v1/reports', { token: root })).body.items).toEqual([]);
+    // Nothing is said to the people who have it, unless the administrator chose to.
+    const withdrawn = async () => (await h.call('GET', '/api/v1/withdrawn')).body.items;
+    expect(await withdrawn()).toEqual([]);
+    await h.call('POST', `/api/v1/packages/${id}/remove`, {
+      token: root,
+      body: { reason: 'Reads private keys.', warn: true },
+    });
+    expect(await withdrawn()).toEqual([
+      { source: 'acme/demo-pack', since: expect.stringMatching(/^20\d\d-\d\d-\d\dT/) },
+    ]);
     // The maintainer still sees it, with the reason, but cannot delete it to add it again.
     const mine = await h.call('GET', '/api/v1/me/packages', { token: alice });
     expect(mine.body.items[0]).toMatchObject({ status: 'removed', statusReason: 'Reads private keys.' });
@@ -459,6 +469,7 @@ describe('moderation', () => {
 
     const restored = await h.call('POST', `/api/v1/packages/${id}/restore`, { token: root });
     expect(restored.body).toMatchObject({ status: 'published', statusReason: null });
+    expect(await withdrawn()).toEqual([]);
     const other = await h.call('POST', `/api/v1/packages/${id}/reports`, {
       token: bob,
       body: { reason: 'broken' },
