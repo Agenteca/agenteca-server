@@ -156,6 +156,9 @@ export function detectLicense(text: string): string | null {
     return /Neither the name/i.test(t) ? 'BSD-3-Clause' : 'BSD-2-Clause';
   if (/This is free and unencumbered software released into the public domain/i.test(t)) return 'Unlicense';
   if (/CC0 1\.0 Universal/i.test(t)) return 'CC0-1.0';
+  // The others of the family forbid selling or changing: their title is longer, and is not recognized here.
+  const cc = /\bAttribution(-ShareAlike)? 4\.0 International/i.exec(t);
+  if (cc && !/NonCommercial|NoDerivatives/i.test(t)) return cc[1] ? 'CC-BY-SA-4.0' : 'CC-BY-4.0';
   return null;
 }
 

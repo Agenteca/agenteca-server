@@ -1,4 +1,5 @@
 import { splitFrontmatter } from '@agenteca/core';
+import { isDeepStrictEqual } from 'node:util';
 import { crc32, deflateRawSync } from 'node:zlib';
 import { z } from '@hono/zod-openapi';
 import type { Db, FileRow, PackageRow, VersionRow } from './db.js';
@@ -25,6 +26,8 @@ const OPEN =
 const FIELDS = new Set(
   'name description license compatibility metadata allowed-tools dependencies'.split(' '),
 );
+/** Fields that only inform the reader: the specification keeps a place for them, `metadata`. */
+const INFORMATION = ['version', 'author', 'homepage', 'repository'];
 /** Files that the help of Gemini says it takes. */
 const GEMINI_FILES = new Set(
   'docx pdf rtf tex log md rst txt markdown odt csv ods xlsx odp pptx jpg png svg gif heic ico jpeg tif webp py sh ipynb js css html htm json toml xml yaml yml'.split(
@@ -45,11 +48,48 @@ type StoredFile = FileRow & { content: Buffer | null };
 const LEGAL = /^(?:licen[cs]e|notice|copying)$/i;
 const extension = (file: string): string | undefined => /[^/]\.([a-z0-9]+)$/i.exec(file)?.[1]?.toLowerCase();
 
+/**
+ * The Claude app refuses a skill whose front matter has a field of its own at the top, even `version`.
+ * Those that only inform the reader go under `metadata`, as the specification says; nothing else changes,
+ * and the file says it. A front matter that cannot be changed for sure is left as it is.
+ */
+function forClaude(text: string): { text: string; moved: string[] } {
+  const as = { text, moved: [] };
+  const before = splitFrontmatter(text, 'SKILL.md').frontmatter;
+  const head = /^(\uFEFF?---[ \t]*\r?\n)([\s\S]*?)(\r?\n---[ \t]*(?:\r?\n|$))/.exec(text);
+  if (!before || !head) return as;
+  const moved = INFORMATION.filter((k) => ['string', 'number'].includes(typeof before[k]));
+  const own = (before.metadata ?? {}) as Record<string, unknown>;
+  if (moved.length === 0 || typeof own !== 'object' || [...moved, 'changed'].some((k) => k in own)) return as;
+  const eol = head[1]!.endsWith('\r\n') ? '\r\n' : '\n';
+  const lines = head[2]!.split(/\r?\n/).filter((l) => !moved.some((k) => l.startsWith(`${k}:`)));
+  const at = lines.findIndex((l) => /^metadata:[ \t]*$/.test(l));
+  const indent = /^ +/.exec(lines[at + 1] ?? '')?.[0];
+  if ('metadata' in before && (at < 0 || !indent)) return as;
+  const notice = `Agenteca moved ${moved.join(', ')} here, for the Claude app`;
+  const added = [...moved.map((k) => [k, String(before[k])]), ['changed', notice]].map(
+    ([k, v]) => `${at < 0 ? '  ' : indent}${k}: ${JSON.stringify(v)}`,
+  );
+  if (at < 0) lines.push('metadata:', ...added);
+  else lines.splice(at + 1, 0, ...added);
+  const changed = head[1]! + lines.join(eol) + head[3]! + text.slice(head[0].length);
+  const after = splitFrontmatter(changed, 'SKILL.md').frontmatter;
+  const expected: Record<string, unknown> = { ...before };
+  for (const k of moved) delete expected[k];
+  expected.metadata = {
+    ...own,
+    ...Object.fromEntries(moved.map((k) => [k, String(before[k])])),
+    changed: notice,
+  };
+  return isDeepStrictEqual(after, expected) ? { text: changed, moved } : as;
+}
+
 /** Why a skill cannot be added to an application, or nothing when it follows its written rules. */
 function refusal(app: ChatApp, name: string, files: SkillFile[]): string | undefined {
   const main = files.find((f) => f.path === 'SKILL.md');
   if (!main) return 'it has no SKILL.md';
-  const { frontmatter, error } = splitFrontmatter(main.text, 'SKILL.md');
+  const text = app === 'claude-app' ? forClaude(main.text).text : main.text;
+  const { frontmatter, error } = splitFrontmatter(text, 'SKILL.md');
   if (!frontmatter) return `its front matter cannot be read${error ? `: ${error}` : ''}`;
   if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name) || name.length > 64 || frontmatter.name !== name)
     return 'its name is not made of lowercase letters, digits and single hyphens';
@@ -140,8 +180,8 @@ export function chatAppsOf(
 }
 
 /**
- * The ZIP file of one skill: its files as the author published them, and `SOURCE.txt`, which says where
- * they come from. Claude wants them in a folder named like the skill, Gemini at the top of the archive.
+ * The ZIP file of one skill: its files as the author published them (but for what `forClaude` moves), and
+ * `SOURCE.txt`, which says where they come from and what changed. Claude wants them in a folder named like the skill, Gemini at the top of the archive.
  */
 export function skillZip(
   db: Db,
@@ -157,8 +197,11 @@ export function skillZip(
   if (!files) return undefined;
   const folder = app === 'claude-app' ? `${skill}/` : '';
   const at = repositoryOf(pkg.source, 'github.com');
+  const main = app === 'claude-app' ? forClaude(files.find((f) => f.path === 'SKILL.md')!.text) : undefined;
   const source = [
-    `${skill}, copied without any change from its author's repository.`,
+    main?.moved.length
+      ? `${skill}, copied from its author's repository. One change, in the header of SKILL.md: ${main.moved.join(', ')} moved under "metadata", because the Claude app refuses it elsewhere.`
+      : `${skill}, copied without any change from its author's repository.`,
     '',
     `Repository: ${at ? `https://github.com/${at.owner}/${at.repo}` : pkg.source}`,
     `Version: ${v.version}${v.commit_sha ? ` (commit ${v.commit_sha})` : ''}`,
@@ -169,7 +212,7 @@ export function skillZip(
   const entries = files.map((f) => ({
     // Gemini takes no file without an extension.
     path: app === 'gemini-app' && extension(f.path) === undefined ? `${f.path}.txt` : f.path,
-    text: f.text,
+    text: main && f.path === 'SKILL.md' ? main.text : f.text,
   }));
   if (!entries.some((f) => f.path.toLowerCase() === 'source.txt'))
     entries.push({ path: 'SOURCE.txt', text: source });

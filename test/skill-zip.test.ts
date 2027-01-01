@@ -109,6 +109,48 @@ describe('a skill as a ZIP file', () => {
     ]);
   });
 
+  it.each([
+    ['version: 2\n', 'metadata:\n  version: "2"\n', 'version'],
+    [
+      'metadata:\n    team: writing\nversion: 1.0.0\nauthor: Ann\n',
+      'metadata:\n    version: "1.0.0"\n    author: "Ann"\n    team: writing\n',
+      'version, author',
+    ],
+  ])('moves what only informs under metadata, for Claude alone: %j', async (written, given, names) => {
+    const files = { ...good(), '.apm/skills/letter/SKILL.md': skill('letter', written) };
+    const { h, id } = await added(files);
+    expect((await choose(h, id, ['claude-app', 'gemini-app'], h.tokens.admin)).status).toBe(200);
+    const dir = await tmpDir();
+    const read = async (app: string) => {
+      const r = await h.raw('GET', `/api/v1/packages/${id}/versions/1.0.0/skills/letter.zip?app=${app}`);
+      await writeFile(path.join(dir, `${app}.zip`), Buffer.from(await r.arrayBuffer()));
+      return unzipped(dir, `${app}.zip`);
+    };
+    const claude = await read('claude-app');
+    const notice = `changed: "Agenteca moved ${names} here, for the Claude app"\n`;
+    const text = claude['letter/SKILL.md 0o100644']!;
+    expect(text).toContain(notice);
+    expect(text.replace(new RegExp(` +${notice}`), '')).toBe(skill('letter', given));
+    expect(claude['letter/SOURCE.txt 0o100644']).toContain(
+      `One change, in the header of SKILL.md: ${names} `,
+    );
+    const gemini = await read('gemini-app');
+    expect(gemini['SKILL.md 0o100644']).toBe(files['.apm/skills/letter/SKILL.md']);
+    expect(gemini['SOURCE.txt 0o100644']).toContain('without any change');
+  });
+
+  it.each(['version: [1, 2]\n', 'metadata: { a: b }\nversion: 1\n', 'metadata:\n  version: 1\nversion: 2\n'])(
+    'leaves alone a header that it cannot change for sure: %j',
+    async (written) => {
+      const { h, id } = await added({
+        ...good(),
+        '.apm/skills/letter/SKILL.md': skill('letter', written),
+      });
+      const r = await choose(h, id, ['claude-app'], h.tokens.admin);
+      expect(r.body.error.message).toMatch(/"version"/);
+    },
+  );
+
   const refused: Array<[string, string, (f: Record<string, string>) => void, RegExp]> = [
     [
       'something else than skills',
@@ -119,8 +161,8 @@ describe('a skill as a ZIP file', () => {
     [
       'a field that the specification does not know',
       'claude-app',
-      (f) => (f['.apm/skills/letter/SKILL.md'] = skill('letter', 'version: 2\n')),
-      /"version"/,
+      (f) => (f['.apm/skills/letter/SKILL.md'] = skill('letter', 'hidden: true\n')),
+      /"hidden"/,
     ],
     [
       'a description with < or >',
@@ -181,7 +223,7 @@ describe('a skill as a ZIP file', () => {
     await choose(h, id, ['claude-app', 'gemini-app'], h.tokens.admin);
     await commit(
       repo,
-      { ...good('1.1.0'), '.apm/skills/letter/SKILL.md': skill('letter', 'version: 2\n') },
+      { ...good('1.1.0'), '.apm/skills/letter/SKILL.md': skill('letter', 'hidden: true\n') },
       'v1.1.0',
     );
     await h.call('POST', `/api/v1/packages/${id}/refresh`, { token: h.tokens.admin });

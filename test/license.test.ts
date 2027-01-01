@@ -37,6 +37,10 @@ describe('license of a package that does not declare one', () => {
         'Redistribution and use in source and binary forms ... Neither the name of the copyright holder',
       ),
     ).toBe('BSD-3-Clause');
+    expect(detectLicense('Attribution-ShareAlike 4.0 International\n\n====')).toBe('CC-BY-SA-4.0');
+    expect(detectLicense('Creative Commons Attribution 4.0 International Public License')).toBe('CC-BY-4.0');
+    for (const closed of ['NonCommercial', 'NoDerivatives', 'NonCommercial-ShareAlike'])
+      expect(detectLicense(`Attribution-${closed} 4.0 International`)).toBeNull();
     expect(detectLicense(PROPRIETARY)).toBeNull();
     // The MIT grant without its notice condition (MIT-0) is not reported as MIT.
     expect(
