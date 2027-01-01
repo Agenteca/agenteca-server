@@ -315,6 +315,10 @@ const PackageSchema = z
       description:
         'The applications where a person adds its skills by hand, from a file: `chatApps` of the latest version, in short.',
     }),
+    fileSkills: z.array(z.string()).optional().openapi({
+      description:
+        'With `fileFor`: the names of these skills. Each one is a file at `/packages/{id}/versions/{latestVersion}/skills/{file}`.',
+    }),
     owner: OwnerSchema.nullable().openapi({ description: 'Account that added the package.' }),
     featured: z.boolean(),
     stars: z.number().int().nullable().openapi({
@@ -804,11 +808,17 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
     };
   };
   /** What the cards say of the latest version, without reading its whole content again each time. */
-  const latestOf = (pkg: PackageRow): Pick<PackageDto, 'scan' | 'contents' | 'fileFor'> =>
+  const latestOf = (pkg: PackageRow): Pick<PackageDto, 'scan' | 'contents' | 'fileFor' | 'fileSkills'> =>
     memory.get(`latest ${pkg.id} ${pkg.latest_version}`, () => {
       const v = latestVersionRow(pkg);
-      const fileFor = v ? chatAppsOf(db, pkg, v).map((a) => a.app) : [];
-      return { scan: scanOf(v), contents: countsOf(v), fileFor };
+      const files = v ? chatAppsOf(db, pkg, v) : [];
+      return {
+        scan: scanOf(v),
+        contents: countsOf(v),
+        fileFor: files.map((a) => a.app),
+        // The same skills for each application.
+        ...(files[0] ? { fileSkills: files[0].skills } : {}),
+      };
     });
   /** Clear names, by package: in the language asked for, English otherwise. */
   const titlesIn = (lang: Lang): Map<number, string> =>
@@ -870,7 +880,7 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
     lang?: Lang,
   ): PackageDto => {
     const source = pkg.latest_ref ? `${pkg.source}#${pkg.latest_ref}` : pkg.source;
-    const { scan, contents, fileFor } = latestOf(pkg);
+    const { scan, contents, fileFor, fileSkills } = latestOf(pkg);
     return {
       id: pkg.id,
       catalog: catalogSlug,
@@ -890,6 +900,7 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
       scan,
       contents,
       fileFor,
+      ...(fileSkills ? { fileSkills } : {}),
       owner: ownerDto(pkg.owner_user_id),
       featured: pkg.featured === 1,
       stars: pkg.github_stars,
@@ -1797,6 +1808,9 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
             .enum(['true', 'false'])
             .optional()
             .openapi({ description: 'Only the featured packages.' }),
+          fileFor: ChatAppSchema.optional().openapi({
+            description: 'Only the packages whose skills are added to this application from a file.',
+          }),
           collection: z
             .string()
             .regex(/^[a-z0-9][a-z0-9-]{0,62}$/)
@@ -1839,8 +1853,9 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
       },
     }),
     (c) => {
-      const { q, tool, catalog, author, tag, featured, collection, choices, sort, page, pageSize, lang } =
+      const { q, tool, catalog, author, tag, featured, fileFor, collection, choices, sort } =
         c.req.valid('query');
+      const { page, pageSize, lang } = c.req.valid('query');
       const catalogs = (db.prepare('SELECT * FROM catalogs').all() as CatalogRow[]).filter(
         (r) => allowed(c, 'package.read', r) && (!catalog || r.slug === catalog),
       );
@@ -1869,6 +1884,7 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
           if (author && owner !== author.toLowerCase()) return false;
           if (featured === 'true' && r.featured !== 1) return false;
           if (order && !order.has(r.id)) return false;
+          if (fileFor && !latestOf(r).fileFor.includes(fileFor)) return false;
           if (tag && !tags.has(tag.toLowerCase())) return false;
           if (!search) return true;
           const m = matchOf.get(r.id)!;
@@ -1934,8 +1950,20 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
       // `ahub` and the app read the whole list each time they start, and it is the same for every visitor
       // without an account who may read the same catalogs. Searches are too varied to be worth keeping.
       if (c.get('user') || q || sort === 'trending') return c.json(list(), 200);
-      const key = ['list', catalogs.map((r) => r.id), tool, author, tag, featured, collection, choices, sort];
-      const text = memory.text(JSON.stringify([...key, page, pageSize, lang]), () => JSON.stringify(list()));
+      const key = [
+        'list',
+        catalogs.map((r) => r.id),
+        tool,
+        author,
+        tag,
+        featured,
+        fileFor,
+        collection,
+        choices,
+      ];
+      const text = memory.text(JSON.stringify([...key, sort, page, pageSize, lang]), () =>
+        JSON.stringify(list()),
+      );
       // The text of the same answer, already written.
       return c.body(text, 200, { 'content-type': 'application/json' }) as unknown as ReturnType<
         typeof c.json<ReturnType<typeof list>, 200>

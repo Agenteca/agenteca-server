@@ -49,6 +49,8 @@ const PAGES = new Set([
   '/privacy',
   '/publish',
   '/selection',
+  '/skills/claude',
+  '/skills/gemini',
   '/spaces',
   '/support',
   '/terms',

@@ -306,6 +306,13 @@
             },
             "description": "The applications where a person adds its skills by hand, from a file: `chatApps` of the latest version, in short."
           },
+          "fileSkills": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "With `fileFor`: the names of these skills. Each one is a file at `/packages/{id}/versions/{latestVersion}/skills/{file}`."
+          },
           "owner": {
             "$ref": "#/components/schemas/Owner"
           },
@@ -4674,6 +4681,22 @@
             "required": false,
             "description": "Only the featured packages.",
             "name": "featured",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "allOf": [
+                {
+                  "$ref": "#/components/schemas/ChatApp"
+                },
+                {
+                  "description": "Only the packages whose skills are added to this application from a file."
+                }
+              ]
+            },
+            "required": false,
+            "description": "Only the packages whose skills are added to this application from a file.",
+            "name": "fileFor",
             "in": "query"
           },
           {

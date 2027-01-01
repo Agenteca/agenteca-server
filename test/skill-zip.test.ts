@@ -62,6 +62,13 @@ describe('a skill as a ZIP file', () => {
     ]);
     const listed = async () => (await h.call('GET', '/api/v1/packages')).body.items[0].fileFor;
     expect(await listed()).toEqual(['claude-app', 'gemini-app']);
+    // The list of one application, with the name of each file.
+    const forApp = async (app: string) => (await h.call('GET', `/api/v1/packages?fileFor=${app}`)).body;
+    expect((await forApp('claude-app')).items[0].fileSkills).toEqual(['letter']);
+    await choose(h, id, ['claude-app'], h.tokens.admin);
+    expect((await forApp('claude-app')).total).toBe(1);
+    expect((await forApp('gemini-app')).items).toEqual([]);
+    expect((await h.call('GET', '/api/v1/packages?fileFor=word')).status).toBe(400);
     expect((await h.call('GET', file)).status).toBe(200);
     expect((await h.call('GET', `${version}/skills/other.zip?app=claude-app`)).status).toBe(404);
     expect((await h.call('GET', `${version}/skills/letter.zip?app=word`)).status).toBe(400);
@@ -70,6 +77,8 @@ describe('a skill as a ZIP file', () => {
     await choose(h, id, [], h.tokens.admin);
     expect((await h.call('GET', version)).body.chatApps).toEqual([]);
     expect(await listed()).toEqual([]);
+    expect((await forApp('claude-app')).items).toEqual([]);
+    expect((await h.call('GET', '/api/v1/packages')).body.items[0]).not.toHaveProperty('fileSkills');
     expect((await h.call('GET', file)).status).toBe(404);
   });
 
