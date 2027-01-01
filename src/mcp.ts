@@ -69,6 +69,7 @@ export const TOOL_NAMES: Record<string, string> = {
   qwen: 'Qwen Code',
   trae: 'TRAE',
   zcode: 'ZCode',
+  'agent-skills': 'any other assistant that reads .agents/skills',
 };
 
 interface ApiChoice {

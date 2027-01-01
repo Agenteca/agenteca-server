@@ -144,6 +144,7 @@ import {
   RoleSchema,
   security,
   ToolSchema,
+  namedTools,
 } from './schemas.js';
 
 export const API_VERSION = '0.2.0';
@@ -2317,8 +2318,8 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
       description: pkg.custom_description ?? pkg.description,
       license: pkg.license,
       readme: Boolean(latest?.readme?.trim()),
-      tools: (JSON.parse(pkg.tools) as string[]).length,
-      allTools: ToolSchema.options.length,
+      tools: namedTools(JSON.parse(pkg.tools) as string[]),
+      allTools: namedTools(ToolSchema.options),
     });
   };
 
@@ -2350,7 +2351,7 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
     }),
     (c) => {
       const { pkg } = readablePackage(c, c.req.valid('param').id);
-      const svg = badgeSvg(packageBadge((JSON.parse(pkg.tools) as string[]).length, ratingOf(db, pkg.id)));
+      const svg = badgeSvg(packageBadge(namedTools(JSON.parse(pkg.tools) as string[]), ratingOf(db, pkg.id)));
       return c.body(svg, 200, {
         'content-type': 'image/svg+xml; charset=utf-8',
         'cache-control': 'public, max-age=3600',

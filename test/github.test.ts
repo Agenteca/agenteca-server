@@ -1,5 +1,6 @@
 import Database from 'better-sqlite3';
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
+import { namedTools } from '../src/schemas.js';
 import { MIGRATIONS, openDb, refreshAll, type GitHubOptions } from '../src/index.js';
 import { textHash } from '../src/translation.js';
 import { cleanupTmp, commit, demoPackage, gitRepo, harness, tmpDir } from './helpers.js';
@@ -552,7 +553,11 @@ describe('database migrations', () => {
     const tools = (db.prepare('SELECT tools FROM packages ORDER BY id').all() as { tools: string }[]).map(
       (r) => (JSON.parse(r.tools) as string[]).length,
     );
-    expect(tools).toEqual([16, 5, 1]);
+    // The sixteen assistants, and the others that read the shared folder of the skills.
+    expect(tools).toEqual([17, 5, 1]);
+    expect(
+      namedTools(JSON.parse((db.prepare('SELECT tools FROM packages').get() as { tools: string }).tools)),
+    ).toBe(16);
     db.close();
   });
 

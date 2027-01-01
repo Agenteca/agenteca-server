@@ -25,8 +25,15 @@ export const ToolSchema = z
     'qwen',
     'trae',
     'zcode',
+    'agent-skills',
   ])
-  .openapi('Tool');
+  .openapi('Tool', {
+    description:
+      'An assistant; `agent-skills` is any other one that reads the shared folder `.agents/skills` (Windsurf, Kiro, Zed, Cline…).',
+  });
+/** How many of these tools are one assistant each: what a badge, the site and the quality of a package count. */
+export const namedTools = (tools: readonly string[]): number =>
+  tools.filter((x) => x !== 'agent-skills').length;
 export const OwnerSchema = z
   .object({ login: z.string().nullable(), name: z.string().nullable(), avatarUrl: z.string().nullable() })
   .openapi('Owner');

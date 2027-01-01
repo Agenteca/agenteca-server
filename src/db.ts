@@ -524,6 +524,14 @@ export const MIGRATIONS: string[] = [
     PRIMARY KEY (day, words)
   ) WITHOUT ROWID;
   `,
+  // 21: The other assistants, `agent-skills` (ahub 0.18.0): they get what DeepSeek Harness gets, the skills,
+  // and the agents and commands turned into skills. Declared tools stay as their author wrote them.
+  `
+  UPDATE packages SET tools = json_insert(tools, '$[#]', 'agent-skills')
+    WHERE declared_tools IS NULL AND EXISTS (SELECT 1 FROM json_each(tools) WHERE value = 'deepseek');
+  UPDATE space_extensions SET tools = json_insert(tools, '$[#]', 'agent-skills')
+    WHERE EXISTS (SELECT 1 FROM json_each(tools) WHERE value = 'deepseek');
+  `,
 ];
 
 /**

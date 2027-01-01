@@ -166,6 +166,7 @@ describe('catalogue', () => {
         'qwen',
         'trae',
         'zcode',
+        'agent-skills',
       ],
     });
   });

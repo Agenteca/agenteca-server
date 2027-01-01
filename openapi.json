@@ -392,8 +392,10 @@
           "qoder",
           "qwen",
           "trae",
-          "zcode"
-        ]
+          "zcode",
+          "agent-skills"
+        ],
+        "description": "An assistant; `agent-skills` is any other one that reads the shared folder `.agents/skills` (Windsurf, Kiro, Zed, Cline…)."
       },
       "PackageStatus": {
         "type": "string",
@@ -4818,7 +4820,7 @@
                       "$ref": "#/components/schemas/Tool"
                     },
                     "minItems": 1,
-                    "maxItems": 16,
+                    "maxItems": 17,
                     "description": "Compatible tools, for a package that does not declare them (for example a native plugin of a single tool). Kept when the package is refreshed.",
                     "example": [
                       "claude"
@@ -5164,7 +5166,7 @@
                       "$ref": "#/components/schemas/Tool"
                     },
                     "minItems": 1,
-                    "maxItems": 16
+                    "maxItems": 17
                   },
                   "featured": {
                     "type": "boolean"
