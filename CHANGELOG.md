@@ -12,7 +12,8 @@ This project follows [Semantic Versioning](https://semver.org/) and the
 
 ### Security
 
-- With core 0.13.1, a hook written with `command` and `args` is judged whole: those that start a script of the package are no longer shown as installed (`mercadopago` and `stripe` in the catalog). The skill for OpenCode runs `ahub` 0.16.1.
+- With core 0.15.0, the check blocks what sends passwords or access keys to the internet, and an order to hide something from the user right next to a dangerous one: such an extension can no longer be added to the catalog, nor shown to others in a private space. None of the 391 extensions of the catalog is concerned.
+- With core 0.13.1, a hook written with `command` and `args` is judged whole: those that start a script of the package are no longer shown as installed (`mercadopago` and `stripe` in the catalog). The skill for OpenCode runs `ahub` 0.17.0.
 - When a page cannot be served, the log of the front server (Caddy) no longer keeps the address of the visitor nor the words of the search.
 - A search made up to be long no longer holds up the others: words are looked up in an index of the catalog instead of being compared with every text. The longest request takes a few milliseconds of processor instead of 150, and the answers are the same.
 - Several calls to the MCP server in one request, and the largest files, count as several requests of their address.
