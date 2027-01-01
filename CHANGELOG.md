@@ -52,6 +52,7 @@ This project follows [Semantic Versioning](https://semver.org/) and the
 
 ### Changed
 
+- The list of the packages, which `ahub` and the app read whole at each start, is kept ready in memory for visitors without an account until the catalog changes: about five times as many can be served at once.
 - The text of a file is kept once, compressed, whatever the number of versions and packages that hold it (migration 17): the database of agenteca.org held ten copies of nearly the same files, and becomes about five times smaller. The first start after the update rewrites the database, which takes some time and needs room for a second copy; an older version of the server can no longer read it.
 - The automatic refresh writes only what has changed in a package, instead of writing all its files again every six hours.
 - The automatic refresh first asks each repository, once for all its packages, whether its last commit or its tags have changed, and reads only the packages of those that have. Everything is still read once after a start, and once a week. For the 391 packages of agenteca.org, a round kept a processor busy for 26 minutes, four times a day.

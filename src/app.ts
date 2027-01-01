@@ -1829,95 +1829,105 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
     (c) => {
       const { q, tool, catalog, author, tag, featured, collection, choices, sort, page, pageSize, lang } =
         c.req.valid('query');
-      const translations = translationsIn(lang);
-      let order: Map<number, CollectionPackageRow> | undefined;
-      if (collection) {
-        const col = collectionBySlug(collection);
-        const members = col ? membersOf(col.id) : [];
-        order = new Map(
-          members.filter((m) => choices === 'all' || m.selected === 1).map((m) => [m.package_id, m]),
-        );
-      }
       const catalogs = (db.prepare('SELECT * FROM catalogs').all() as CatalogRow[]).filter(
         (r) => allowed(c, 'package.read', r) && (!catalog || r.slug === catalog),
       );
-      const slugById = new Map(catalogs.map((r) => [r.id, r.slug]));
-      const asked = parseQuery(q ?? '');
-      const search = asked.terms.length > 0 ? searchDocs() : undefined;
-      const corrected = search && correct(q!, search.index);
-      const query = corrected ? parseQuery(corrected) : asked;
-      const { terms } = query;
-      const all = search ? matchAll(search.index, query) : [];
-      const matchOf = new Map([...(search?.docs.keys() ?? [])].map((id, i) => [id, all[i]!]));
-      const matches = new Map<number, Match>();
-      const wanted = publishedPackages().filter(({ row: r, tools, tags, owner }) => {
-        if (!slugById.has(r.catalog_id)) return false;
-        if (tool && !tools.has(tool)) return false;
-        if (author && owner !== author.toLowerCase()) return false;
-        if (featured === 'true' && r.featured !== 1) return false;
-        if (order && !order.has(r.id)) return false;
-        if (tag && !tags.has(tag.toLowerCase())) return false;
-        if (!search) return true;
-        const m = matchOf.get(r.id)!;
-        if (m.matched === 0) return false;
-        matches.set(r.id, m);
-        return true;
-      });
-      let rows = wanted.map((p) => p.row);
-      const found = [...matches.values()];
-      if (terms.length > 0) {
-        weigh(found, query, all.length);
-        const keep = keeper(found, query);
-        rows = rows.filter((r) => keep(matches.get(r.id)!));
-      }
-      // Relevance: how many words of the request match, and where; a featured package wins a close match.
-      const score = (r: PackageRow): number => r.featured * 25 + (matches.get(r.id)?.score ?? 0);
-      const ratings = allRatings();
-      const installs = allInstalls();
-      const starsOf = (r: PackageRow): number => r.github_stars ?? -1;
-      const byName = (a: PackageRow, b: PackageRow): number => alphabetical(a.name, b.name);
-      if (sort === 'updated') rows.sort((a, b) => alphabetical(b.updated_at, a.updated_at));
-      else if (sort === 'stars') rows.sort((a, b) => starsOf(b) - starsOf(a) || byName(a, b));
-      else if (sort === 'installs')
-        rows.sort(
-          (a, b) =>
-            (installs.get(b.id) ?? 0) - (installs.get(a.id) ?? 0) || starsOf(b) - starsOf(a) || byName(a, b),
-        );
-      else if (sort === 'rating')
-        rows.sort(
-          (a, b) =>
-            ratingScore(ratings.get(b.id)) - ratingScore(ratings.get(a.id)) ||
-            starsOf(b) - starsOf(a) ||
-            byName(a, b),
-        );
-      else if (sort === 'trending') {
-        const today = new Date().toISOString().slice(0, 10);
-        const trend = memory.get(`trend ${today}`, () => trendScores(db));
-        rows.sort(
-          (a, b) =>
-            (trend.get(b.id) ?? 0) - (trend.get(a.id) ?? 0) || starsOf(b) - starsOf(a) || byName(a, b),
-        );
-      } else if (sort === 'relevance' && terms.length === 0 && order)
-        rows.sort((a, b) => order.get(a.id)!.position - order.get(b.id)!.position || byName(a, b));
-      else if (sort === 'relevance' && (terms.length > 0 || rows.some((r) => r.featured === 1)))
-        rows.sort((a, b) => score(b) - score(a) || starsOf(b) - starsOf(a) || byName(a, b));
-      const items = rows.slice((page - 1) * pageSize, page * pageSize).map((r) => ({
-        ...packageDto(r, slugById.get(r.catalog_id)!, { ratings, installs, translations }, lang),
-        ...(order ? { choice: choiceDto(order.get(r.id)!, lang) } : {}),
-        // What the person will be able to ask: under each box of a profession, and once ahub has installed it.
-        examples: examplesOf(r.id, lang).slice(0, 1),
-      }));
-      return c.json(
-        {
+      const list = () => {
+        const translations = translationsIn(lang);
+        let order: Map<number, CollectionPackageRow> | undefined;
+        if (collection) {
+          const col = collectionBySlug(collection);
+          const members = col ? membersOf(col.id) : [];
+          order = new Map(
+            members.filter((m) => choices === 'all' || m.selected === 1).map((m) => [m.package_id, m]),
+          );
+        }
+        const slugById = new Map(catalogs.map((r) => [r.id, r.slug]));
+        const asked = parseQuery(q ?? '');
+        const search = asked.terms.length > 0 ? searchDocs() : undefined;
+        const corrected = search && correct(q!, search.index);
+        const query = corrected ? parseQuery(corrected) : asked;
+        const { terms } = query;
+        const all = search ? matchAll(search.index, query) : [];
+        const matchOf = new Map([...(search?.docs.keys() ?? [])].map((id, i) => [id, all[i]!]));
+        const matches = new Map<number, Match>();
+        const wanted = publishedPackages().filter(({ row: r, tools, tags, owner }) => {
+          if (!slugById.has(r.catalog_id)) return false;
+          if (tool && !tools.has(tool)) return false;
+          if (author && owner !== author.toLowerCase()) return false;
+          if (featured === 'true' && r.featured !== 1) return false;
+          if (order && !order.has(r.id)) return false;
+          if (tag && !tags.has(tag.toLowerCase())) return false;
+          if (!search) return true;
+          const m = matchOf.get(r.id)!;
+          if (m.matched === 0) return false;
+          matches.set(r.id, m);
+          return true;
+        });
+        let rows = wanted.map((p) => p.row);
+        const found = [...matches.values()];
+        if (terms.length > 0) {
+          weigh(found, query, all.length);
+          const keep = keeper(found, query);
+          rows = rows.filter((r) => keep(matches.get(r.id)!));
+        }
+        // Relevance: how many words of the request match, and where; a featured package wins a close match.
+        const score = (r: PackageRow): number => r.featured * 25 + (matches.get(r.id)?.score ?? 0);
+        const ratings = allRatings();
+        const installs = allInstalls();
+        const starsOf = (r: PackageRow): number => r.github_stars ?? -1;
+        const byName = (a: PackageRow, b: PackageRow): number => alphabetical(a.name, b.name);
+        if (sort === 'updated') rows.sort((a, b) => alphabetical(b.updated_at, a.updated_at));
+        else if (sort === 'stars') rows.sort((a, b) => starsOf(b) - starsOf(a) || byName(a, b));
+        else if (sort === 'installs')
+          rows.sort(
+            (a, b) =>
+              (installs.get(b.id) ?? 0) - (installs.get(a.id) ?? 0) ||
+              starsOf(b) - starsOf(a) ||
+              byName(a, b),
+          );
+        else if (sort === 'rating')
+          rows.sort(
+            (a, b) =>
+              ratingScore(ratings.get(b.id)) - ratingScore(ratings.get(a.id)) ||
+              starsOf(b) - starsOf(a) ||
+              byName(a, b),
+          );
+        else if (sort === 'trending') {
+          const today = new Date().toISOString().slice(0, 10);
+          const trend = memory.get(`trend ${today}`, () => trendScores(db));
+          rows.sort(
+            (a, b) =>
+              (trend.get(b.id) ?? 0) - (trend.get(a.id) ?? 0) || starsOf(b) - starsOf(a) || byName(a, b),
+          );
+        } else if (sort === 'relevance' && terms.length === 0 && order)
+          rows.sort((a, b) => order.get(a.id)!.position - order.get(b.id)!.position || byName(a, b));
+        else if (sort === 'relevance' && (terms.length > 0 || rows.some((r) => r.featured === 1)))
+          rows.sort((a, b) => score(b) - score(a) || starsOf(b) - starsOf(a) || byName(a, b));
+        const items = rows.slice((page - 1) * pageSize, page * pageSize).map((r) => ({
+          ...packageDto(r, slugById.get(r.catalog_id)!, { ratings, installs, translations }, lang),
+          ...(order ? { choice: choiceDto(order.get(r.id)!, lang) } : {}),
+          // What the person will be able to ask: under each box of a profession, and once ahub has installed it.
+          examples: examplesOf(r.id, lang).slice(0, 1),
+        }));
+        return {
           items,
           total: rows.length,
           page,
           pageSize,
           ...(terms.length > 0 ? { partial: isPartial(found, query) } : {}),
           ...(corrected ? { corrected } : {}),
-        },
-        200,
-      );
+        };
+      };
+      // `ahub` and the app read the whole list each time they start, and it is the same for every visitor
+      // without an account who may read the same catalogs. Searches are too varied to be worth keeping.
+      if (c.get('user') || q || sort === 'trending') return c.json(list(), 200);
+      const key = ['list', catalogs.map((r) => r.id), tool, author, tag, featured, collection, choices, sort];
+      const text = memory.text(JSON.stringify([...key, page, pageSize, lang]), () => JSON.stringify(list()));
+      // The text of the same answer, already written.
+      return c.body(text, 200, { 'content-type': 'application/json' }) as unknown as ReturnType<
+        typeof c.json<ReturnType<typeof list>, 200>
+      >;
     },
   );
 
@@ -3885,7 +3895,7 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
         if (id === undefined || !installGuard.accept(caller, `${id}:${tool}`)) continue;
         memory.quietly(
           () => recordInstall(db, id, tool),
-          (kept) => kept === 'installs' || kept.startsWith('trend '),
+          (kept) => kept === 'installs' || kept.startsWith('trend ') || kept.startsWith('["list"'),
         );
         counted++;
       }

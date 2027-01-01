@@ -14,6 +14,9 @@ export class Memory {
   /** Rows written that change nothing of what is kept. */
   #quiet = 0;
   #version = '';
+  /** Names and sizes of the texts kept, the oldest first. */
+  readonly #texts = new Map<string, number>();
+  #size = 0;
 
   constructor(db: Db) {
     this.#db = db;
@@ -28,12 +31,36 @@ export class Memory {
     const version = `${Number(this.#here.get()) - this.#quiet}/${String(this.#elsewhere.get())}`;
     if (version !== this.#version) {
       this.#kept.clear();
+      this.#texts.clear();
+      this.#size = 0;
       this.#version = version;
     }
     if (this.#kept.has(key)) return this.#kept.get(key) as T;
     const value = compute();
     this.#kept.set(key, value);
     return value;
+  }
+
+  /**
+   * The same for a text that anyone can ask for in endless variants: beyond `room` characters in all,
+   * the oldest texts make way for the new ones.
+   */
+  text(key: string, compute: () => string, room = 16_000_000): string {
+    const text = this.get(key, compute);
+    if (this.#texts.has(key) || !this.#kept.has(key)) return text;
+    this.#texts.set(key, text.length);
+    this.#size += text.length;
+    for (const oldest of this.#texts.keys()) {
+      if (this.#size <= room) break;
+      this.#forget(oldest);
+    }
+    return text;
+  }
+
+  #forget(key: string): void {
+    this.#kept.delete(key);
+    this.#size -= this.#texts.get(key) ?? 0;
+    this.#texts.delete(key);
   }
 
   /**
@@ -46,7 +73,7 @@ export class Memory {
       return write();
     } finally {
       this.#quiet += Number(this.#here.get()) - before;
-      for (const key of this.#kept.keys()) if (changes(key)) this.#kept.delete(key);
+      for (const key of this.#kept.keys()) if (changes(key)) this.#forget(key);
     }
   }
 }

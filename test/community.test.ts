@@ -353,6 +353,62 @@ describe('collections', () => {
   });
 });
 
+describe('the whole list, kept ready for visitors without an account', () => {
+  const list = async (h: Awaited<ReturnType<typeof setup>>['h'], query = '', token?: string) =>
+    (await h.call('GET', `/api/v1/packages?page=1&pageSize=100${query}`, token ? { token } : {})).body as {
+      items: Array<{ name: string; installs?: number; title?: string }>;
+      total: number;
+    };
+  const names = (body: { items: Array<{ name: string }> }) => body.items.map((p) => p.name).sort();
+
+  it('follows every change at once, a count included', async () => {
+    const { h, publish } = await setup();
+    const demo = await publish(DEMO, h.tokens.editor);
+    expect(names(await list(h))).toEqual(['demo-pack']);
+    expect(await list(h)).toEqual(await list(h, '', h.tokens.admin));
+    await publish(OTHER, h.tokens.editor, 'other-pack');
+    expect(names(await list(h))).toEqual(['demo-pack', 'other-pack']);
+    await h.call('POST', '/api/v1/installs', {
+      body: { installs: [{ name: 'demo-pack', tool: 'claude' }] },
+      headers: { 'x-test-caller': '203.0.113.9' },
+    });
+    expect((await list(h)).items.find((p) => p.name === 'demo-pack')!.installs).toBe(1);
+    await h.call('POST', `/api/v1/packages/${demo.id}/remove`, {
+      token: h.tokens.admin,
+      body: { reason: 'spam' },
+    });
+    expect(names(await list(h))).toEqual(['other-pack']);
+  });
+
+  it('answers each question with its own list, and never with what an account alone may read', async () => {
+    const { h, publish } = await setup();
+    await publish(DEMO, h.tokens.editor);
+    await h.call('POST', '/api/v1/catalogs', {
+      token: h.tokens.admin,
+      body: { slug: 'interne', name: 'Interne', visibility: 'private' },
+    });
+    const hidden = await h.call('POST', '/api/v1/packages', {
+      token: h.tokens.admin,
+      body: { source: OTHER, catalog: 'interne', name: 'secret-pack' },
+    });
+    expect(hidden.status).toBe(201);
+    for (let i = 0; i < 2; i++) {
+      expect(names(await list(h, '', h.tokens.admin))).toEqual(['demo-pack', 'secret-pack']);
+      expect(names(await list(h))).toEqual(['demo-pack']);
+      expect(names(await list(h, '&catalog=interne'))).toEqual([]);
+      expect(names(await list(h, '&catalog=interne', h.tokens.admin))).toEqual(['secret-pack']);
+      expect(names(await list(h, '&tag=nothing-has-it'))).toEqual([]);
+      expect(names(await list(h, '&q=demo'))).toEqual(['demo-pack']);
+      expect((await h.call('GET', '/api/v1/packages?page=2&pageSize=1')).body).toMatchObject({
+        items: [],
+        total: 1,
+        page: 2,
+        pageSize: 1,
+      });
+    }
+  });
+});
+
 describe('install counts', () => {
   const report = (h: Awaited<ReturnType<typeof setup>>['h'], caller: string, installs: unknown[]) =>
     h.call('POST', '/api/v1/installs', { body: { installs }, headers: { 'x-test-caller': caller } });

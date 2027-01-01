@@ -60,6 +60,45 @@ describe('what is kept in memory', () => {
     db.close();
   });
 
+  it('keeps texts that anyone can ask for, within a given room, and forgets them like the rest', () => {
+    const db = openDb(':memory:');
+    const memory = new Memory(db);
+    let computed = 0;
+    const text = (key: string, length = 10) =>
+      memory.text(
+        key,
+        () => {
+          computed++;
+          return 'x'.repeat(length);
+        },
+        30,
+      );
+    for (const key of ['a', 'b', 'c', 'a', 'b', 'c']) text(key);
+    expect(computed).toBe(3);
+    // The oldest makes way.
+    text('d');
+    text('c');
+    expect(computed).toBe(4);
+    text('a');
+    expect(computed).toBe(5);
+    // One that is too long for the room is given, not kept.
+    expect(text('long', 31)).toHaveLength(31);
+    expect(text('long', 31)).toHaveLength(31);
+    expect(computed).toBe(7);
+    // What was forgotten for a count frees its room.
+    memory.quietly(
+      () => addUser(db, 'a@example.test'),
+      () => true,
+    );
+    computed = 0;
+    for (const key of ['a', 'b', 'c', 'a', 'b', 'c']) text(key);
+    expect(computed).toBe(3);
+    addUser(db, 'b@example.test');
+    for (const key of ['a', 'b', 'c', 'a', 'b', 'c']) text(key);
+    expect(computed).toBe(6);
+    db.close();
+  });
+
   it('keeps nothing read in a transaction that is undone', () => {
     const db = openDb(':memory:');
     const memory = new Memory(db);
