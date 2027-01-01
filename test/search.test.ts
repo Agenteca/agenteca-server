@@ -9,6 +9,7 @@ import {
   readyDoc,
   type SearchDoc,
   SearchIndex,
+  singular,
   weigh,
 } from '../src/search.js';
 
@@ -182,6 +183,50 @@ describe('search by need', () => {
   });
 });
 
+describe('the needs of everyday life', () => {
+  const daily: SearchDoc[] = [
+    { name: 'resume-writer', titles: ['Write or improve your CV'], tags: [], text: '' },
+    { name: 'meal-planner', titles: ['Plan meals and the shopping list'], tags: [], text: '' },
+    { name: 'trip-planning', titles: ['Plan a trip day by day'], tags: [], text: '' },
+    {
+      name: 'copy-editor',
+      titles: ['Correct a text without changing its voice'],
+      tags: [],
+      text: 'Spelling.',
+    },
+    { name: 'gift-advisor', titles: ['Find a gift idea'], tags: [], text: '' },
+    { name: 'budget-planner', titles: ['Make a household budget'], tags: [], text: '' },
+    { name: 'runway-api', titles: ['Make videos'], tags: ['video'], text: 'Recipes for the API.' },
+    { name: 'legal', titles: ['Read contracts'], tags: [], text: 'Proposes changes to a text.' },
+  ];
+  const ready = new SearchIndex(daily.map(readyDoc));
+  const first = (q: string) => {
+    const all = matchAll(ready, parseQuery(q)).map((m, i) => ({ name: daily[i]!.name, score: m.score }));
+    return all.filter((x) => x.score > 0).sort((a, b) => b.score - a.score)[0]?.name;
+  };
+  it.each([
+    ['बायोडाटा', 'resume-writer'],
+    ['recettes', 'meal-planner'],
+    ['menus de la semaine', 'meal-planner'],
+    ['食谱', 'meal-planner'],
+    ['travel', 'trip-planning'],
+    ['viaje a roma', 'trip-planning'],
+    ['proofread', 'copy-editor'],
+    ["fautes d'orthographe", 'copy-editor'],
+    ['idée cadeau', 'gift-advisor'],
+    ['ahorrar dinero', 'budget-planner'],
+  ])('%s: %s', (q, name) => expect(first(q)).toBe(name));
+
+  it('counts the words that go with any subject for little', () => {
+    expect(first('easy dinner ideas for tonight')).toBe('meal-planner');
+    expect(
+      parseQuery('easy dinner ideas')
+        .terms.filter((t) => !t.minor)
+        .map((t) => t.word),
+    ).toEqual(['dinner']);
+  });
+});
+
 describe('the index of the words', () => {
   const worth = (q: string, doc: Partial<SearchDoc>) =>
     matchAll(new SearchIndex([readyDoc({ name: 'x', tags: [], text: '', ...doc })]), parseQuery(q))[0]!
@@ -202,6 +247,19 @@ describe('the index of the words', () => {
     expect(worth('市', { text: '在市场上' })).toBe(1);
     expect(worth('市场', { text: '在市场上' })).toBe(1);
     expect(worth('市场', { text: '城市的广场' })).toBe(0);
+  });
+
+  it('finds the singular of a word asked in the plural, but no word cut by mistake', () => {
+    expect(['prompts', 'stories', 'recettes', 'css', 'bonus', 'analysis', 'aws'].map(singular)).toEqual([
+      'prompt',
+      'story',
+      'recette',
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+    ]);
+    expect(search('contracts')).toContain('legal');
   });
 
   it('answers the longest request in a moment', () => {

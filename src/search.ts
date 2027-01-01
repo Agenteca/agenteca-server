@@ -28,7 +28,7 @@ const SMALL = new Set(
       'notre nos votre vos leur leurs ce cet cette ces qui que quoi quel quelle je j tu il elle on nous vous ils elles ' +
       'me m te t se s y n ne pas plus est sont etre ai as avoir comment moi si tout tous toute toutes quand ' +
       'the a an of to for in on at with without my your our their his her its this that these those is are be ' +
-      'i we you it and or how when what some any from into by all ' +
+      'i we you it and or how when what some any from into by all up out off there here very too also more no ' +
       'el la los las un una unos unas de del al y o en con sin por para mi mis tu tus su sus nuestro nuestra este esta estos estas que es ' +
       'son ser como lo le les se cuando todo todos ' +
       'का के की को में से और एक है हैं मेरे मेरा मेरी अपने अपना अपनी लिए पर यह वह कैसे',
@@ -46,13 +46,16 @@ const GENERIC = new Set(
   ),
 );
 
-// Words that go with any subject ("write tests", "analyser mes ventes"): the subject is what counts.
+// Words that go with any subject ("write tests", "easy dinner ideas"): the subject is what counts.
 const MINOR = new Set(
   words(
     'ecrire redige rediger redaction write writing draft escribir redactar 写 撰写 लिखना लिखें ' +
       'analyser analyse analyze analysis analizar analisis 分析 विश्लेषण ' +
       'edit edition editer modifier retoucher editar modificar 编辑 संपादित ' +
-      'query queries requete requetes consulta consultas 查询',
+      'query queries requete requetes consulta consultas 查询 ' +
+      'idea ideas idee idees thing things chose choses cosa cosas easy easily easier simple facile facilement facil quick quickly vite ' +
+      'better best mieux meilleur meilleure mejor today tonight tomorrow every aujourd hui soir demain hoy manana ' +
+      'week month year day semaine mois annee jour semana mes dia 今天 今晚 明天 आज कल विचार',
   ),
 );
 
@@ -61,8 +64,8 @@ const MINOR = new Set(
 // prettier-ignore
 const GROUPS: string[][] = [
   // Reading and writing
-  ['relire', 'relecture', 'revue', 'review', 'reviewer', 'revisar', 'revisión', 'vérifier', 'critique', 'proofread', '审查', '审核', '审阅', 'समीक्षा'],
-  ['corriger', 'correction', 'fix', 'proofread', 'corregir', 'réparer', '修改', 'सुधार'],
+  ['relire', 'relecture', 'revue', 'review', 'reviewer', 'revisar', 'revisión', 'vérifier', 'critique', '审查', '审核', '审阅', 'समीक्षा'],
+  ['corriger', 'correction', 'fix', 'corregir', 'réparer', '修改', 'सुधार'],
   ['débugger', 'déboguer', 'debug', 'debugger', 'debugging', 'bug', 'bugs', 'dépanner', 'erreur', 'erreurs', 'error', 'errors', 'errores', 'troubleshoot', 'depurar', '调试', '修复', '错误', 'डिबग', 'त्रुटि'],
   ['rédiger', 'rédige', 'écrire', 'rédaction', 'write', 'writing', 'writer', 'draft', 'escribir', 'redactar', 'article', 'blog', 'content', 'contenu', '写作', '撰写', '文章', '写', 'लेखन', 'लिखना', 'लिखें'],
   ['répondre', 'réponse', 'réponses', 'reply', 'respond', 'response', 'answer', 'responder', 'respuesta', '回复', 'जवाब', 'उत्तर'],
@@ -77,8 +80,8 @@ const GROUPS: string[][] = [
   ['courrier', 'lettre', 'letter', 'carta', 'docx', '信函', 'पत्र'],
   ['présentation', 'présentations', 'diaporama', 'slides', 'slide', 'slideshow', 'deck', 'ppt', 'pptx', 'powerpoint', 'presentación', '演示文稿', '演示', '幻灯片', 'प्रस्तुति', 'प्रेज़ेंटेशन'],
   ['pdf', 'pdfs', 'पीडीएफ'],
-  ['lettre de motivation', 'cover letter', 'cv', 'career', 'job search', 'find a job', 'chercher un emploi', 'trouver un emploi', 'recherche d emploi', 'carta de presentación', 'buscar empleo', '求职', '找工作', '求职信', 'नौकरी'],
-  ['cv', 'curriculum', 'curriculum vitae', 'hiring screener', '简历', 'रिज़्यूमे'],
+  ['lettre de motivation', 'cover letter', 'cv', 'career', 'job search', 'find a job', 'chercher un emploi', 'trouver un emploi', 'recherche d emploi', 'carta de presentación', 'buscar empleo', '求职', '找工作', '求职信', 'नौकरी', 'find me a job', 'look for a job', 'looking for a job', 'chercher du travail', 'cherche du travail', 'trouver du travail', 'cherche un emploi', 'busco trabajo', 'buscar trabajo', 'buscar un trabajo', 'encontrar trabajo', '找份工作', 'नौकरी की खोज', 'नौकरी ढूँढना'],
+  ['cv', 'curriculum', 'curriculum vitae', 'hiring screener', 'hoja de vida', '简历', '履历', 'रिज़्यूमे', 'बायोडाटा'],
   ['schéma', 'diagramme', 'organigramme', 'diagram', 'diagrams', 'flowchart', 'drawio', 'diagrama', '图表', '流程图', 'आरेख'],
   ['résultats trimestriels', 'rapport trimestriel', 'quarterly report', 'quarterly results', 'quarterly earnings', 'earnings', 'informe trimestral', '季度报告', 'तिमाही रिपोर्ट'],
   ['rapport', 'rapports', 'report', 'reports', 'informe', 'informes', '报告', 'रिपोर्ट'],
@@ -199,6 +202,27 @@ const GROUPS: string[][] = [
   ['accessibilité', 'accessibility', 'accessible', 'wcag', 'a11y', 'accesibilidad', '无障碍', 'सुलभता'],
   ['chatbot', 'chatbots', 'bot', 'bots', 'agent conversationnel', 'voice agent', '聊天机器人', 'चैटबॉट'],
   ['notes de version', 'release notes', 'changelog', 'notas de la versión', '发布说明', '更新日志'],
+  // Everyday life
+  ['proofread', 'proofreading', 'spelling', 'typos', 'grammar', 'orthographe', 'faute d orthographe', 'fautes d orthographe', 'grammaire', 'corriger un texte', 'corriger mon texte', 'relire un texte', 'relire mon texte', 'copy editing', 'copy editor', 'corregir un texto', 'corregir mi texto', 'ortografía', 'faltas de ortografía', 'gramática', '校对', '错别字', '语法', '修改文章', 'वर्तनी', 'व्याकरण'],
+  ['entretien', 'entretien d embauche', 'entretien de recrutement', 'job interview', 'interview', 'interviews', 'entrevista', 'entrevista de trabajo', '面试', 'इंटरव्यू', 'साक्षात्कार'],
+  ['augmentation', 'augmentation de salaire', 'négocier mon salaire', 'négociation salariale', 'raise', 'pay raise', 'pay rise', 'salary negotiation', 'negotiate my salary', 'sueldo', 'aumento', 'aumento de sueldo', 'negociación salarial', '加薪', '薪资', 'वेतन', 'वेतन की बातचीत'],
+  ['voyage', 'voyages', 'voyager', 'vacances', 'séjour', 'week end', 'travel', 'trip', 'trips', 'holiday', 'holidays', 'vacation', 'weekend', 'itinerary', 'viaje', 'viajes', 'viajar', 'vacaciones', 'itinerario', '旅行', '旅游', '行程', 'यात्रा', 'छुट्टियाँ'],
+  ['valise', 'valises', 'bagage', 'bagages', 'suitcase', 'luggage', 'packing', 'packing list', 'packing checklist', 'maleta', 'maletas', 'equipaje', '行李', '打包', 'सामान'],
+  ['repas', 'recette', 'recettes', 'cuisiner', 'cuisine', 'dîner', 'dîners', 'à manger', 'menu de la semaine', 'menus de la semaine', 'liste de courses', 'faire les courses', 'meal', 'meals', 'meal plan', 'recipe', 'recipes', 'cook', 'cooking', 'dinner', 'dinners', 'grocery', 'groceries', 'grocery list', 'shopping list', 'comida', 'comidas', 'cena', 'cenas', 'receta', 'recetas', 'cocina', 'cocinar', 'cocino', 'lista de la compra', '食谱', '菜谱', '做饭', '做菜', '什么菜', '餐食', '菜单', '购物清单', 'खाना', 'भोजन', 'रेसिपी', 'पकाऊँ', 'पकाना'],
+  ['cadeau', 'cadeaux', 'gift', 'gifts', 'birthday present', 'christmas present', 'regalo', 'regalos', '礼物', 'तोहफ़ा', 'तोहफ़े', 'उपहार'],
+  ['discours', 'toast', 'éloge', 'parler en public', 'prise de parole', 'trac', 'public speaking', 'speech', 'speeches', 'wedding speech', 'stage fright', 'discurso', 'discursos', 'brindis', 'hablar en público', '演讲', '致辞', '祝词', 'भाषण'],
+  ['langue', 'langues', 'langue étrangère', 'apprendre une langue', 'vocabulaire', 'vocabulary', 'vocabulario', '单词', 'शब्दावली', 'anglais', 'espagnol', 'italien', 'allemand', 'apprendre l anglais', 'apprendre l espagnol', 'apprendre l italien', 'apprendre l allemand', 'parler anglais', 'learn a language', 'learn languages', 'language learning', 'language tutor', 'learn english', 'learn spanish', 'learn french', 'learn german', 'learn italian', 'foreign language', 'idioma', 'idiomas', 'aprender un idioma', 'aprender inglés', 'aprender francés', '外语', '学习外语', '学外语', '学英语', '学习英语', 'भाषा', 'भाषा सीखें', 'अंग्रेज़ी सीखना', 'अंग्रेज़ी सीखें'],
+  ['habitude', 'habitudes', 'routine matinale', 'procrastiner', 'procrastination', 'arrêter de fumer', 'habit', 'habits', 'morning routine', 'procrastinate', 'procrastinating', 'hábito', 'hábitos', 'procrastinar', '习惯', '拖延', 'आदत', 'आदतें'],
+  ['argent', 'épargne', 'épargner', 'économiser', 'économies', 'dette', 'dettes', 'money', 'save money', 'saving money', 'savings', 'debt', 'debts', 'pay off', 'household budget', 'dinero', 'ahorrar', 'ahorro', 'ahorros', 'deuda', 'deudas', '省钱', '存钱', '储蓄', '还债', 'पैसा', 'पैसे', 'बचत', 'क़र्ज़'],
+  ['expliquer', 'explique', 'explique moi', 'comprendre', 'explain', 'explain simply', 'understand', 'explicar', 'explícame', 'entender', '解释', '弄懂', 'समझाओ', 'समझाना', 'समझना'],
+  ['livre', 'livres', 'résumer un livre', 'books', 'book summary', 'summarize a book', 'summarise a book', 'libro', 'libros', 'resumir un libro', '书籍', '总结书', '读书', 'किताब', 'किताबें', 'पुस्तक'],
+  ['fête', 'fêtes', 'mariage', 'anniversaire', 'organiser un événement', 'organiser une fête', 'party', 'wedding', 'birthday', 'birthday party', 'event planning', 'plan an event', 'fiesta', 'fiestas', 'boda', 'cumpleaños', 'organizar un evento', '聚会', '婚礼', '生日', 'पार्टी', 'शादी', 'जन्मदिन'],
+  ['réviser', 'révisions', 'bac', 'devoirs', 'homework', 'exam preparation', 'prepare for an exam', 'repasar', 'deberes', '复习', '作业', 'होमवर्क', 'examen', 'exam', '考试', 'परीक्षा'],
+  ['conversation difficile', 'conversations difficiles', 'conversation délicate', 'conflit au travail', 'parler à mon chef', 'parler à mon patron', 'difficult conversation', 'difficult conversations', 'workplace conflict', 'talk to my boss', 'conversación difícil', 'conflicto en el trabajo', 'hablar con mi jefe', '艰难对话', '职场冲突', 'कठिन बातचीत'],
+  ['décision', 'décisions', 'choisir', 'decision', 'decisions', 'choose', 'decisión', 'decisiones', 'decidir', 'elegir', '决策', '决定', 'निर्णय', 'फ़ैसला'],
+  ['désinformation', 'rumeur', 'rumeurs', 'rumor', 'rumour', 'rumors', 'bulo', 'fausse information', 'fausses informations', 'fake news', 'misinformation', 'disinformation', 'is this true', 'is it true', 'desinformación', 'noticias falsas', '假新闻', '谣言', 'फ़र्ज़ी ख़बर'],
+  ['bail', 'contrat de location', 'lease', 'rental agreement', 'tenancy agreement', 'contrato de alquiler', 'contrat', 'contract', 'contrato', '租房合同', 'किराया समझौता'],
+  ['prompt', 'prompts', 'prompt engineering', 'parler à l ia', 'parler à une ia', 'talk to ai', 'consigne', 'instrucción para la ia', '提示词', 'प्रॉम्प्ट'],
   // What the catalog is about
   ['créer', 'création', 'create', 'creator', 'crear', '创建', 'बनाना'],
   ['compétence', 'compétences', 'skill', 'skills', 'habilidad', 'habilidades', '技能', 'स्किल'],
@@ -263,6 +287,12 @@ export interface Term {
   synonyms: string[];
   /** Beginning shared by the forms of a long word ("résumer", "résumé"). */
   stem?: string;
+}
+
+/** The singular of a word asked in the plural ("prompts", "stories"), or undefined: "css", "bonus" and "analysis" are none. */
+export function singular(word: string): string | undefined {
+  if (!/^[a-z]{4,}s$/.test(word) || /(?:ss|us|is)$/.test(word)) return undefined;
+  return word.length > 5 && word.endsWith('ies') ? `${word.slice(0, -3)}y` : word.slice(0, -1);
 }
 
 /** A request, read: the whole of it (a package of that very name comes first) and its words. */
@@ -582,6 +612,8 @@ export function matchAll(index: SearchIndex, query: Query): Match[] {
   const worths = query.terms.map(({ word, synonyms, stem, product, minor }) => {
     const found = new Float64Array(docs.length * size);
     index.find(word, true, 1, found);
+    const one = singular(word);
+    if (one) index.find(one, false, 0.97, found);
     // A part of a name as typed: "script" in typescript-mcp-expert.
     if (word.length >= 3)
       docs.forEach(({ places }, i) => {
