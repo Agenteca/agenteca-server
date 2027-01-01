@@ -534,6 +534,9 @@ export const MIGRATIONS: string[] = [
   `,
   // 22: A package taken down for the safety of the people who have it: since when they are told (`ahub audit`).
   'ALTER TABLE packages ADD COLUMN withdrawn_at TEXT',
+
+  // 23: The applications that take the skills of a package as ZIP files, once an editor has looked at them.
+  "ALTER TABLE packages ADD COLUMN chat_apps TEXT NOT NULL DEFAULT '[]'",
 ];
 
 /**
@@ -619,6 +622,8 @@ export interface PackageRow {
   status_reason: string | null;
   /** Since when the people who installed it are advised to remove it; null when nothing is said to them. */
   withdrawn_at: string | null;
+  /** Applications chosen by an editor that take its skills as ZIP files (JSON array, `ChatApp`). */
+  chat_apps: string;
   /** Account that added the package (null for packages added before accounts existed, or deleted accounts). */
   owner_user_id: number | null;
   featured: number;

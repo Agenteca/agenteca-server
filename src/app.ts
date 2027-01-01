@@ -19,6 +19,7 @@ import {
   SearchIndex,
   weigh,
 } from './search.js';
+import { ChatAppSchema, chatAppRefusal, chatAppsOf, skillZip } from './skill-zip.js';
 import { unpackText } from './texts.js';
 import { network, Throttle } from './throttle.js';
 import { stillTranslates, textHash, type TranslatedFrom } from './translation.js';
@@ -368,6 +369,10 @@ const VersionDetailSchema = VersionSchema.extend({
     z.object({ path: z.string(), size: z.number().int(), sha256: z.string(), hasContent: z.boolean() }),
   ),
   findings: z.array(FindingSchema),
+  chatApps: z.array(z.object({ app: ChatAppSchema, skills: z.array(z.string()) })).openapi({
+    description:
+      'Applications that take its skills as ZIP files, and the name of each skill (`…/skills/{skill}.zip`).',
+  }),
   readme: z.string().nullable().openapi({
     description: 'README of the package at this version (Markdown, shown on the site, never installed).',
   }),
@@ -2790,10 +2795,90 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
             hasContent: f.text_id !== null,
           })),
           findings: JSON.parse(v.findings) as Array<z.infer<typeof FindingSchema>>,
+          chatApps: memory.get(`chatApps/${v.id}`, () => chatAppsOf(db, pkg, v)),
           readme: v.readme,
         },
         200,
       );
+    },
+  );
+
+  app.openapi(
+    createRoute({
+      method: 'get',
+      path: '/api/v1/packages/{id}/versions/{version}/skills/{file}',
+      tags: ['Packages'],
+      summary: 'One skill as a ZIP file, for an application where a person adds it by hand',
+      description:
+        'For the applications listed in `chatApps` of the version. The files are the ones of the author, with `SOURCE.txt`, which says where they come from.',
+      request: {
+        params: VersionParam.extend({
+          file: z
+            .string()
+            .regex(/^[a-z0-9-]{1,64}\.zip$/)
+            .openapi({ param: { name: 'file', in: 'path' }, example: 'docx.zip' }),
+        }),
+        query: z.object({ app: ChatAppSchema }),
+      },
+      responses: {
+        200: { description: 'The ZIP file', content: { 'application/zip': { schema: z.any() } } },
+        400: errors[400],
+        404: errors[404],
+      },
+    }),
+    (c) => {
+      const { id, version, file } = c.req.valid('param');
+      const { pkg, catalog } = readablePackage(c, id);
+      const v = versionRow(pkg.id, version);
+      const skill = file.slice(0, -'.zip'.length);
+      const page = webUrl && catalog.visibility === 'public' ? `${webUrl}/packages/${pkg.id}` : undefined;
+      const archive = skillZip(db, pkg, v, c.req.valid('query').app, skill, page);
+      if (!archive) throw new HttpError(404, 'NOT_FOUND', 'this skill is not offered as a file');
+      c.get('spend')(Math.floor(archive.length / LARGE_ANSWER));
+      return c.body(new Uint8Array(archive), 200, {
+        'content-type': 'application/zip',
+        'content-disposition': `attachment; filename="${file}"`,
+        'x-content-type-options': 'nosniff',
+      });
+    },
+  );
+
+  app.openapi(
+    createRoute({
+      method: 'put',
+      path: '/api/v1/packages/{id}/chat-apps',
+      tags: ['Packages'],
+      summary: 'Chooses the applications that take the skills of a package as ZIP files (editor)',
+      description:
+        'After having looked at what the skills need: a skill that calls a program or a service with a key does not work in these applications. Refused when the latest version does not follow their written rules.',
+      security,
+      request: {
+        params: IdParam,
+        body: {
+          required: true,
+          content: { 'application/json': { schema: z.object({ apps: z.array(ChatAppSchema).max(2) }) } },
+        },
+      },
+      responses: {
+        200: json(z.object({ apps: z.array(ChatAppSchema) }), 'Saved'),
+        400: errors[400],
+        401: errors[401],
+        403: errors[403],
+        404: errors[404],
+      },
+    }),
+    (c) => {
+      const { pkg, catalog } = readablePackage(c, c.req.valid('param').id);
+      require(c, 'package.publish', catalog);
+      const apps = [...new Set(c.req.valid('json').apps)].sort();
+      const latest = latestVersionRow(pkg);
+      for (const app of apps) {
+        const why = latest ? chatAppRefusal(db, pkg, latest, app) : 'it has no version';
+        if (why) throw new HttpError(400, 'NOT_SUITABLE', `${app}: ${why}`);
+      }
+      db.prepare('UPDATE packages SET chat_apps = ? WHERE id = ?').run(JSON.stringify(apps), pkg.id);
+      audit(c, 'package.chatApps', 'success', pkg.name, { apps });
+      return c.json({ apps }, 200);
     },
   );
 

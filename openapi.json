@@ -1181,6 +1181,28 @@
                   "$ref": "#/components/schemas/Finding"
                 }
               },
+              "chatApps": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "app": {
+                      "$ref": "#/components/schemas/ChatApp"
+                    },
+                    "skills": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  },
+                  "required": [
+                    "app",
+                    "skills"
+                  ]
+                },
+                "description": "Applications that take its skills as ZIP files, and the name of each skill (`…/skills/{skill}.zip`)."
+              },
               "readme": {
                 "type": [
                   "string",
@@ -1193,10 +1215,19 @@
               "contents",
               "files",
               "findings",
+              "chatApps",
               "readme"
             ]
           }
         ]
+      },
+      "ChatApp": {
+        "type": "string",
+        "enum": [
+          "claude-app",
+          "gemini-app"
+        ],
+        "description": "An application that takes a skill as a ZIP file: the Claude app, or the Gemini app."
       },
       "File": {
         "type": "object",
@@ -6343,6 +6374,197 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/VersionDetail"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/packages/{id}/versions/{version}/skills/{file}": {
+      "get": {
+        "tags": [
+          "Packages"
+        ],
+        "summary": "One skill as a ZIP file, for an application where a person adds it by hand",
+        "description": "For the applications listed in `chatApps` of the version. The files are the ones of the author, with `SOURCE.txt`, which says where they come from.",
+        "parameters": [
+          {
+            "schema": {
+              "type": "integer",
+              "exclusiveMinimum": 0,
+              "example": 1
+            },
+            "required": true,
+            "name": "id",
+            "in": "path"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "example": "1.0.0"
+            },
+            "required": true,
+            "name": "version",
+            "in": "path"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z0-9-]{1,64}\\.zip$",
+              "example": "docx.zip"
+            },
+            "required": true,
+            "name": "file",
+            "in": "path"
+          },
+          {
+            "schema": {
+              "$ref": "#/components/schemas/ChatApp"
+            },
+            "required": true,
+            "description": "An application that takes a skill as a ZIP file: the Claude app, or the Gemini app.",
+            "name": "app",
+            "in": "query"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The ZIP file",
+            "content": {
+              "application/zip": {
+                "schema": {}
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/packages/{id}/chat-apps": {
+      "put": {
+        "tags": [
+          "Packages"
+        ],
+        "summary": "Chooses the applications that take the skills of a package as ZIP files (editor)",
+        "description": "After having looked at what the skills need: a skill that calls a program or a service with a key does not work in these applications. Refused when the latest version does not follow their written rules.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "integer",
+              "exclusiveMinimum": 0,
+              "example": 1
+            },
+            "required": true,
+            "name": "id",
+            "in": "path"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "apps": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/components/schemas/ChatApp"
+                    },
+                    "maxItems": 2
+                  }
+                },
+                "required": [
+                  "apps"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Saved",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "apps": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/ChatApp"
+                      }
+                    }
+                  },
+                  "required": [
+                    "apps"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Insufficient rights",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
                 }
               }
             }

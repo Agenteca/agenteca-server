@@ -68,6 +68,8 @@ export interface Harness {
       headers?: Record<string, string>;
     },
   ): Promise<{ status: number; body: any }>;
+  /** The answer itself, for what is not text. */
+  raw(method: string, url: string): Promise<Response>;
 }
 
 /** In-memory server with one account per role and the "default" catalog. */
@@ -129,5 +131,6 @@ export async function harness(
     }
     return { status: res.status, body };
   };
-  return { db, indexer, tokens, userIds, call };
+  const raw: Harness['raw'] = async (method, url) => app.request(url, { method });
+  return { db, indexer, tokens, userIds, call, raw };
 }
