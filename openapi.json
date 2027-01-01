@@ -299,6 +299,13 @@
           "contents": {
             "$ref": "#/components/schemas/ContentCounts"
           },
+          "fileFor": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ChatApp"
+            },
+            "description": "The applications where a person adds its skills by hand, from a file: `chatApps` of the latest version, in short."
+          },
           "owner": {
             "$ref": "#/components/schemas/Owner"
           },
@@ -364,6 +371,7 @@
           "repositoryChanged",
           "scan",
           "contents",
+          "fileFor",
           "owner",
           "featured",
           "stars",
@@ -438,6 +446,14 @@
           "mcpServers"
         ],
         "description": "What the latest version contains."
+      },
+      "ChatApp": {
+        "type": "string",
+        "enum": [
+          "claude-app",
+          "gemini-app"
+        ],
+        "description": "An application that takes a skill as a ZIP file: the Claude app, or the Gemini app."
       },
       "Owner": {
         "type": [
@@ -1221,14 +1237,6 @@
           }
         ]
       },
-      "ChatApp": {
-        "type": "string",
-        "enum": [
-          "claude-app",
-          "gemini-app"
-        ],
-        "description": "An application that takes a skill as a ZIP file: the Claude app, or the Gemini app."
-      },
       "File": {
         "type": "object",
         "properties": {
@@ -1470,7 +1478,8 @@
               "people",
               "flask",
               "checklist",
-              "building"
+              "building",
+              "home"
             ]
           },
           "position": {
@@ -1494,6 +1503,7 @@
               "null"
             ],
             "enum": [
+              "live",
               "run",
               "sell",
               "steer",
@@ -9233,7 +9243,8 @@
                       "people",
                       "flask",
                       "checklist",
-                      "building"
+                      "building",
+                      "home"
                     ],
                     "default": "sparkles"
                   },
@@ -9249,6 +9260,7 @@
                       "null"
                     ],
                     "enum": [
+                      "live",
                       "run",
                       "sell",
                       "steer",

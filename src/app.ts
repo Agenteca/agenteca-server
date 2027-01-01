@@ -311,6 +311,10 @@ const PackageSchema = z
       description: 'Result of the security scan for the latest version.',
     }),
     contents: ContentCountsSchema.openapi({ description: 'What the latest version contains.' }),
+    fileFor: z.array(ChatAppSchema).openapi({
+      description:
+        'The applications where a person adds its skills by hand, from a file: `chatApps` of the latest version, in short.',
+    }),
     owner: OwnerSchema.nullable().openapi({ description: 'Account that added the package.' }),
     featured: z.boolean(),
     stars: z.number().int().nullable().openapi({
@@ -462,9 +466,10 @@ const COLLECTION_ICONS = [
   'flask',
   'checklist',
   'building',
+  'home',
 ] as const;
-/** Groups of professions, in the order shown. */
-const COLLECTION_FAMILIES = ['run', 'sell', 'steer', 'create', 'build'] as const;
+/** Everyday life, then the groups of professions, in the order shown. */
+const COLLECTION_FAMILIES = ['live', 'run', 'sell', 'steer', 'create', 'build'] as const;
 const TranslationSchema = z.object({
   title: z.string().min(1).max(80),
   description: z.string().max(300).default(''),
@@ -799,10 +804,11 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
     };
   };
   /** What the cards say of the latest version, without reading its whole content again each time. */
-  const latestOf = (pkg: PackageRow): Pick<PackageDto, 'scan' | 'contents'> =>
+  const latestOf = (pkg: PackageRow): Pick<PackageDto, 'scan' | 'contents' | 'fileFor'> =>
     memory.get(`latest ${pkg.id} ${pkg.latest_version}`, () => {
       const v = latestVersionRow(pkg);
-      return { scan: scanOf(v), contents: countsOf(v) };
+      const fileFor = v ? chatAppsOf(db, pkg, v).map((a) => a.app) : [];
+      return { scan: scanOf(v), contents: countsOf(v), fileFor };
     });
   /** Clear names, by package: in the language asked for, English otherwise. */
   const titlesIn = (lang: Lang): Map<number, string> =>
@@ -864,7 +870,7 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
     lang?: Lang,
   ): PackageDto => {
     const source = pkg.latest_ref ? `${pkg.source}#${pkg.latest_ref}` : pkg.source;
-    const { scan, contents } = latestOf(pkg);
+    const { scan, contents, fileFor } = latestOf(pkg);
     return {
       id: pkg.id,
       catalog: catalogSlug,
@@ -883,6 +889,7 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
       repositoryChanged: pkg.github_repo_other !== null,
       scan,
       contents,
+      fileFor,
       owner: ownerDto(pkg.owner_user_id),
       featured: pkg.featured === 1,
       stars: pkg.github_stars,

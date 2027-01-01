@@ -285,6 +285,12 @@ describe('collections', () => {
     });
     expect((await list('&choices=all')).body.items[0].choice.label).toBe('Write a letter');
     // With nothing installed by itself, its preview shows what it offers.
+    const mine = await h.call('PUT', '/api/v1/collections/mine', {
+      token,
+      body: { ...body, family: 'live', icon: 'home' },
+    });
+    expect(mine.body).toMatchObject({ family: 'live', icon: 'home' });
+    expect((await h.call('DELETE', '/api/v1/collections/mine', { token })).status).toBeLessThan(300);
     const none = { ...body, family: null, choices: [{ id: other.id, selected: false }] };
     expect((await h.call('PUT', '/api/v1/collections/writing', { token, body: none })).body).toMatchObject({
       family: null,

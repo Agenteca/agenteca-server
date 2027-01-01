@@ -60,6 +60,8 @@ describe('a skill as a ZIP file', () => {
       { app: 'claude-app', skills: ['letter'] },
       { app: 'gemini-app', skills: ['letter'] },
     ]);
+    const listed = async () => (await h.call('GET', '/api/v1/packages')).body.items[0].fileFor;
+    expect(await listed()).toEqual(['claude-app', 'gemini-app']);
     expect((await h.call('GET', file)).status).toBe(200);
     expect((await h.call('GET', `${version}/skills/other.zip?app=claude-app`)).status).toBe(404);
     expect((await h.call('GET', `${version}/skills/letter.zip?app=word`)).status).toBe(400);
@@ -67,6 +69,7 @@ describe('a skill as a ZIP file', () => {
 
     await choose(h, id, [], h.tokens.admin);
     expect((await h.call('GET', version)).body.chatApps).toEqual([]);
+    expect(await listed()).toEqual([]);
     expect((await h.call('GET', file)).status).toBe(404);
   });
 
