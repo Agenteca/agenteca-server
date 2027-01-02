@@ -7,6 +7,7 @@ This project follows [Semantic Versioning](https://semver.org/) and the
 
 ### Added
 
+- A repository that arranges its skills by theme, or one folder each at the root, can be published, and one that is only a marketplace of one folder is read as that folder. One that lists several extensions is refused, with their addresses (`@agenteca/core` 0.17.4). Before, such a package was listed with nothing to install.
 - Each package of a list says for which applications its skills can be taken as files (`fileFor`), so that a pack can tell which ones go to the Claude app or to Gemini.
 - A pack may be for oneself and not for a job (`family: "live"`, and the icon `home`): "Everyday life", "Find a job".
 - The search knows the words of everyday life in the five languages: a CV, a job interview, meals, a trip, a gift, a speech, learning a language, a household budget. A word asked in the plural also finds its singular ("prompts"), and words that go with any subject ("easy", "ideas", "tonight") no longer leave a request without an answer.
