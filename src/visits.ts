@@ -53,6 +53,7 @@ const PAGES = new Set([
   '/skills/gemini',
   '/spaces',
   '/support',
+  '/tech',
   '/terms',
 ]);
 
