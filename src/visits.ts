@@ -6,6 +6,7 @@
  */
 import { createHmac, randomBytes } from 'node:crypto';
 import type { Db } from './db.js';
+import { forgetOldWishes } from './wishes.js';
 import { outcomeReport, type OutcomeReport } from './outcomes.js';
 import { requestReport } from './requests.js';
 
@@ -48,6 +49,7 @@ const PAGES = new Set([
   '/mcp',
   '/privacy',
   '/publish',
+  '/requests',
   '/selection',
   '/skills/claude',
   '/skills/gemini',
@@ -147,6 +149,7 @@ export function forgetOldCounts(db: Db, now = new Date()): void {
   for (const table of ['site_counts', 'package_outcomes'])
     db.prepare(`DELETE FROM ${table} WHERE day < ?`).run(before(KEPT_DAYS));
   db.prepare('DELETE FROM extension_requests WHERE day < ?').run(before(REQUESTS_KEPT_DAYS));
+  forgetOldWishes(db, now);
 }
 
 /** Adds what a page has sent to the totals of the day. */

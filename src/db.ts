@@ -537,6 +537,22 @@ export const MIGRATIONS: string[] = [
 
   // 23: The applications that take the skills of a package as ZIP files, once an editor has looked at them.
   "ALTER TABLE packages ADD COLUMN chat_apps TEXT NOT NULL DEFAULT '[]'",
+
+  // 24: What people would like their assistant to help with (`wishes.ts`). `same`: the sentence without its
+  // capitals, so that it is there once. `packages`: JSON array, the answer. Nothing says who wrote it.
+  `
+  CREATE TABLE wishes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    words TEXT NOT NULL,
+    same TEXT NOT NULL UNIQUE,
+    language TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'waiting' CHECK (status IN ('waiting','shown')),
+    packages TEXT NOT NULL DEFAULT '[]',
+    votes INTEGER NOT NULL DEFAULT 1,
+    day TEXT NOT NULL,
+    answered_day TEXT
+  );
+  `,
 ];
 
 /**

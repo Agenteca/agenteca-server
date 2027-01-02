@@ -125,6 +125,18 @@ import {
 } from './visits.js';
 import { REASONS, type Reason, recordOutcome } from './outcomes.js';
 import { recordRequest, REQUEST_LENGTH, requestedWords } from './requests.js';
+import {
+  allWishes,
+  eraseWish,
+  recordWish,
+  shownWishes,
+  showWish,
+  supportWish,
+  WISH_LENGTH,
+  WISH_MIN,
+  type WishRow,
+  wishWords,
+} from './wishes.js';
 import { HttpError } from './http-error.js';
 import {
   hasSpaces,
@@ -693,6 +705,8 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
   const installGuard = new DailyGuard(limits.installsPerCallerPerDay ?? 100);
   const outcomeGuard = new DailyGuard(limits.installsPerCallerPerDay ?? 100);
   const requestGuard = new DailyGuard(10);
+  const wishGuard = new DailyGuard(3);
+  const supportGuard = new DailyGuard(30);
   const visitGuard = options.visitCounts && !options.company ? new VisitGuard() : undefined;
   const webUrl = options.webUrl?.replace(/\/+$/, '');
   const apiUrl = options.publicUrl?.replace(/\/+$/, '');
@@ -4197,6 +4211,249 @@ export function createApp(options: AppOptions): OpenAPIHono<Env> {
       // Asked twice the same day: it is already there.
       if (requestGuard.has(caller, words)) return c.json({ received: true }, 202);
       throw new HttpError(429, 'RATE_LIMITED', 'too many requests today; try again tomorrow');
+    },
+  );
+
+  // --- What people would like help with ------------------------------------------
+
+  const WishSchema = z
+    .object({
+      id: z.number().int(),
+      words: z.string().openapi({ description: 'One sentence, in the language of its author.' }),
+      language: z.string(),
+      votes: z.number().int().openapi({ description: 'The person who wrote it, and the "me too".' }),
+      day: z.string(),
+      packages: z
+        .array(z.object({ id: z.number().int(), name: z.string(), title: z.string().nullable() }))
+        .openapi({ description: 'The packages that answer it; empty while it has no answer.' }),
+    })
+    .openapi('Wish');
+  /** The packages of an answer that anyone can open, whatever became of the others. */
+  const wishDto = (r: WishRow, lang: Lang) => ({
+    id: r.id,
+    words: r.words,
+    language: r.language,
+    votes: r.votes,
+    day: r.day,
+    packages: (JSON.parse(r.packages) as number[]).flatMap((id) => {
+      const p = db
+        .prepare(
+          `SELECT p.name FROM packages p JOIN catalogs c ON c.id = p.catalog_id
+           WHERE p.id = ? AND p.status = 'published' AND c.visibility = 'public'`,
+        )
+        .get(id) as { name: string } | undefined;
+      return p ? [{ id, name: p.name, title: titlesIn(lang).get(id) ?? null }] : [];
+    }),
+  });
+  const aboutWishes = (key: string): boolean => key.startsWith('wishes ');
+  /** The page is that of the public site, which counts its visits: a company has its own ways to ask. */
+  const fromTheSite = (c: Context<Env>): void => {
+    const origin = c.req.header('origin');
+    if (!visitGuard || (webUrl && origin !== new URL(webUrl).origin) || isProgram(c.req.header('user-agent')))
+      throw new HttpError(404, 'NOT_FOUND', 'this server takes no request here');
+  };
+
+  app.openapi(
+    createRoute({
+      method: 'get',
+      path: '/api/v1/wishes',
+      tags: ['Site'],
+      summary: 'What people would like their assistant to help with, and the packages that answer',
+      request: { query: z.object({ lang: LangQuery }) },
+      responses: { 200: json(z.object({ items: z.array(WishSchema) }), 'Requests shown to everybody') },
+    }),
+    (c) => {
+      const { lang } = c.req.valid('query');
+      const items = memory.get(`wishes ${lang ?? 'en'}`, () => shownWishes(db).map((r) => wishDto(r, lang)));
+      return c.json({ items }, 200);
+    },
+  );
+
+  app.openapi(
+    createRoute({
+      method: 'post',
+      path: '/api/v1/wishes',
+      tags: ['Site'],
+      summary: 'Someone says what they would like their assistant to help with',
+      description:
+        'Sent by the page of the requests, where `AGENTECA_VISIT_COUNTS` is on. The catalog team reads it before anyone else sees it. Only the sentence, its language, the day and the number of people are kept, one year at most: no account, no address. A sentence that holds an address, a link or a long number is refused.',
+      request: {
+        body: {
+          required: true,
+          content: {
+            'application/json': {
+              schema: z.object({
+                words: z.string().min(WISH_MIN).max(WISH_LENGTH),
+                language: z.enum(['en', 'fr', 'es', 'zh', 'hi']),
+              }),
+            },
+          },
+        },
+      },
+      responses: {
+        202: json(z.object({ received: z.boolean() }), 'Request received'),
+        400: errors[400],
+        404: errors[404],
+        429: errors[429],
+      },
+    }),
+    (c) => {
+      fromTheSite(c);
+      const body = c.req.valid('json');
+      const words = wishWords(body.words);
+      if (!words)
+        throw new HttpError(
+          400,
+          'VALIDATION',
+          'say it in one sentence, without an address, a link or a number',
+        );
+      const caller = callerOf(c);
+      // Sent twice the same day: it is already there.
+      if (wishGuard.has(caller, words)) return c.json({ received: true }, 202);
+      if (
+        !wishGuard.accept(caller, words) ||
+        !memory.quietly(() => recordWish(db, words, body.language), aboutWishes)
+      )
+        throw new HttpError(429, 'RATE_LIMITED', 'too many requests today; try again tomorrow');
+      return c.json({ received: true }, 202);
+    },
+  );
+
+  app.openapi(
+    createRoute({
+      method: 'post',
+      path: '/api/v1/wishes/{id}/votes',
+      tags: ['Site'],
+      summary: 'Someone would like help with the same thing',
+      request: { params: IdParam },
+      responses: {
+        200: json(z.object({ votes: z.number().int() }), 'How many would like it'),
+        404: errors[404],
+        429: errors[429],
+      },
+    }),
+    (c) => {
+      fromTheSite(c);
+      const { id } = c.req.valid('param');
+      const caller = callerOf(c);
+      const votes = db.prepare("SELECT votes FROM wishes WHERE id = ? AND status = 'shown'").pluck();
+      const now = votes.get(id) as number | undefined;
+      if (now === undefined) throw new HttpError(404, 'NOT_FOUND', 'request not found');
+      if (supportGuard.has(caller, String(id))) return c.json({ votes: now }, 200);
+      if (!supportGuard.accept(caller, String(id)))
+        throw new HttpError(429, 'RATE_LIMITED', 'too many requests today; try again tomorrow');
+      return c.json({ votes: memory.quietly(() => supportWish(db, id), aboutWishes) ?? now }, 200);
+    },
+  );
+
+  const TeamWishSchema = WishSchema.extend({ waiting: z.boolean() }).openapi('TeamWish');
+  const teamWish = (r: WishRow) => ({ ...wishDto(r, undefined), waiting: r.status === 'waiting' });
+  app.openapi(
+    createRoute({
+      method: 'get',
+      path: '/api/v1/wishes/all',
+      tags: ['Moderation'],
+      summary: 'The requests, with those that nobody has read yet (administrator)',
+      security,
+      responses: {
+        200: json(z.object({ items: z.array(TeamWishSchema) }), 'Requests, the unread ones first'),
+        401: errors[401],
+        403: errors[403],
+      },
+    }),
+    (c) => {
+      require(c, 'report.review');
+      return c.json({ items: allWishes(db).map(teamWish) }, 200);
+    },
+  );
+
+  app.openapi(
+    createRoute({
+      method: 'put',
+      path: '/api/v1/wishes/{id}',
+      tags: ['Moderation'],
+      summary: 'Shows a request to everybody, with the packages that answer it (administrator)',
+      security,
+      request: {
+        params: IdParam,
+        body: {
+          required: true,
+          content: {
+            'application/json': {
+              schema: z.object({
+                words: z.string().min(WISH_MIN).max(WISH_LENGTH).optional().openapi({
+                  description: 'Replaces the sentence, for instance to take out what says who wrote it.',
+                }),
+                packages: z
+                  .array(z.string().min(1).max(100))
+                  .max(5)
+                  .openapi({ description: 'Names of packages of the public catalog.' }),
+              }),
+            },
+          },
+        },
+      },
+      responses: {
+        200: json(TeamWishSchema, 'Request shown'),
+        400: errors[400],
+        401: errors[401],
+        403: errors[403],
+        404: errors[404],
+        409: errors[409],
+        422: errors[422],
+      },
+    }),
+    (c) => {
+      require(c, 'report.review');
+      const { id } = c.req.valid('param');
+      const body = c.req.valid('json');
+      const words = body.words === undefined ? undefined : wishWords(body.words);
+      if (body.words !== undefined && !words)
+        throw new HttpError(
+          400,
+          'VALIDATION',
+          'say it in one sentence, without an address, a link or a number',
+        );
+      const packages = [...new Set(body.packages)].map((name) => {
+        const found = db
+          .prepare(
+            `SELECT p.id FROM packages p JOIN catalogs c ON c.id = p.catalog_id
+             WHERE c.slug = 'default' AND c.visibility = 'public' AND p.status = 'published' AND p.name = ?`,
+          )
+          .pluck()
+          .get(name) as number | undefined;
+        if (found === undefined) throw new HttpError(422, 'UNKNOWN_PACKAGE', `unknown package: ${name}`);
+        return found;
+      });
+      const row = memory.quietly(() => showWish(db, id, { words, packages }), aboutWishes);
+      if (!row) throw new HttpError(404, 'NOT_FOUND', 'request not found');
+      audit(c, 'wish.show', 'success', String(id), { packages: packages.length });
+      return c.json(teamWish(row), 200);
+    },
+  );
+
+  app.openapi(
+    createRoute({
+      method: 'delete',
+      path: '/api/v1/wishes/{id}',
+      tags: ['Moderation'],
+      summary: 'Erases a request (administrator)',
+      security,
+      request: { params: IdParam },
+      responses: {
+        200: json(z.object({ ok: z.literal(true) }), 'Request erased'),
+        401: errors[401],
+        403: errors[403],
+        404: errors[404],
+      },
+    }),
+    (c) => {
+      require(c, 'report.review');
+      const { id } = c.req.valid('param');
+      if (!memory.quietly(() => eraseWish(db, id), aboutWishes))
+        throw new HttpError(404, 'NOT_FOUND', 'request not found');
+      audit(c, 'wish.erase', 'success', String(id));
+      return c.json({ ok: true as const }, 200);
     },
   );
 

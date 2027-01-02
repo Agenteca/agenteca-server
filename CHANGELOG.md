@@ -7,6 +7,7 @@ This project follows [Semantic Versioning](https://semver.org/) and the
 
 ### Added
 
+- What people would like their assistant to help with, in one sentence, on a public page (`/api/v1/wishes`, migration 24), where the visits of the site are counted. The catalog team reads each one before it is shown, may take out what says who wrote it, and answers with packages of the catalog; others can say "me too". Only the sentence, its language, the day and the number of people are kept, one year at most, and what nobody reads leaves after a month.
 - A repository that arranges its skills by theme, or one folder each at the root, can be published, and one that is only a marketplace of one folder is read as that folder. One that lists several extensions is refused, with their addresses (`@agenteca/core` 0.17.4). Before, such a package was listed with nothing to install.
 - Each package of a list says for which applications its skills can be taken as files (`fileFor`), so that a pack can tell which ones go to the Claude app or to Gemini.
 - A pack may be for oneself and not for a job (`family: "live"`, and the icon `home`): "Everyday life", "Find a job".
