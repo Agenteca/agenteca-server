@@ -245,6 +245,10 @@ describe('the needs of everyday life', () => {
     ['souvenirs de ma grand-mère', 'family-history'],
     ['me mudo en marzo', 'house-move'],
     ['搬家', 'house-move'],
+    ['a present for my mother', 'gift-advisor'],
+    ['dinner with leftovers from the fridge', 'meal-planner'],
+    ['une histoire pour ma fille', 'bedtime-story'],
+    ['cut down my monthly expenses', 'budget-planner'],
   ])('%s: %s', (q, name) => expect(first(q)).toBe(name));
 
   it('counts the words that go with any subject for little', () => {
