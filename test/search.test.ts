@@ -200,6 +200,18 @@ describe('the needs of everyday life', () => {
     { name: 'complaint-letter', titles: ['Write a complaint letter'], tags: [], text: '' },
     { name: 'card-dispute', titles: ['Dispute a charge on your card'], tags: [], text: '' },
     { name: 'flashcards', titles: ['Make flashcards from your notes'], tags: [], text: '' },
+    { name: 'second-hand', titles: ['Sell something second-hand'], tags: [], text: '' },
+    { name: 'bedtime-story', titles: ['Tell a bedtime story'], tags: [], text: 'For your child.' },
+    { name: 'kind-note', titles: ['Write a card'], tags: [], text: 'A birthday, condolences, a poem.' },
+    { name: 'balcony', titles: ['Plan a garden or a balcony'], tags: [], text: '' },
+    {
+      name: 'household-bill',
+      titles: ['Understand a bill'],
+      tags: [],
+      text: 'Electricity bill, water bill.',
+    },
+    { name: 'family-history', titles: ['Write your family history'], tags: [], text: '' },
+    { name: 'house-move', titles: ['Plan a house move'], tags: [], text: '' },
     { name: 'runway-api', titles: ['Make videos'], tags: ['video'], text: 'Recipes for the API.' },
     { name: 'legal', titles: ['Read contracts'], tags: [], text: 'Proposes changes to a text.' },
   ];
@@ -224,6 +236,15 @@ describe('the needs of everyday life', () => {
     ['réclamation', 'complaint-letter'],
     ['chargeback', 'card-dispute'],
     ['fiches de révision', 'flashcards'],
+    ['je vends mon canapé', 'second-hand'],
+    ['a story for my kids', 'bedtime-story'],
+    ['给孩子讲故事', 'bedtime-story'],
+    ['message de condoléances', 'kind-note'],
+    ['ma plante est malade', 'balcony'],
+    ['factura de la luz', 'household-bill'],
+    ['souvenirs de ma grand-mère', 'family-history'],
+    ['me mudo en marzo', 'house-move'],
+    ['搬家', 'house-move'],
   ])('%s: %s', (q, name) => expect(first(q)).toBe(name));
 
   it('counts the words that go with any subject for little', () => {
